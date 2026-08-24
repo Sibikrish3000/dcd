@@ -1,0 +1,56 @@
+{
+  "fixture": "python",
+  "case": "full",
+  "key": "path",
+  "source": "buildkit local export: FROM scratch + COPY . /",
+  "entries": [
+    {
+      "key": ".dockerignore",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:9d00200939ea319426d416943dbb4cb97f83dd9d805f2cacb794b6fbd95c63ef"
+    },
+    {
+      "key": "Dockerfile",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:51a7320d9911b23a7121703971dc05de7f8c94f3c5d3d5242155f6673d081562"
+    },
+    {
+      "key": "app",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "app/main.py",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:0ca9091eb4e31fb1ab24c8c5de92a08e4e5f402919f82ea3ca784f38534f03f3"
+    },
+    {
+      "key": "requirements.txt",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:2fb5f25b9caf361a02d485d4d43ed2a6bdba9c1ba828d4e9632c5a3d8767e52d"
+    },
+    {
+      "key": "sub",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "sub/tmp",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "sub/tmp/keepme.txt",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:2b8425c4d20e743705f4787b4dda39344b4242bc8636228a00b7d65378aa7694"
+    }
+  ]
+}

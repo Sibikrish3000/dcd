@@ -1,0 +1,92 @@
+{
+  "fixture": "node",
+  "case": "full",
+  "key": "path",
+  "source": "buildkit local export: FROM scratch + COPY . /",
+  "entries": [
+    {
+      "key": ".dockerignore",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:1dc9c41c9d07508978138459e4327bf8de9509df896d72db213bb88075847b34"
+    },
+    {
+      "key": "README.md",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:5f1590779fce327202d54b9ff4050658b8f890254614dba05c59db0bcc267dc3"
+    },
+    {
+      "key": "empty",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "keep.log",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:29b4bfa86c476fc3d1583749a6181b2e7d658aee14068c54ec0039e975b266b3"
+    },
+    {
+      "key": "link",
+      "kind": "symlink",
+      "mode": "symlink",
+      "hash": "link:package.json"
+    },
+    {
+      "key": "logs",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "package-lock.json",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:f25e7d293543b03d1a2cab20f9827739fd644af8400382bc4f6a5124e46aead0"
+    },
+    {
+      "key": "package.json",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:d8657889162209f7095812a78af2e755c27f262add5b7ec59c39d60c95c9c129"
+    },
+    {
+      "key": "scripts",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "scripts/deploy.sh",
+      "kind": "file",
+      "mode": "0755",
+      "hash": "sha256:044cf6ccded2a6d7420ab6e2f157c3750e1d189084e7aa10422c6da15dc27a85"
+    },
+    {
+      "key": "src",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "src/api",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "src/api/client.ts",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:f4bb2797b542238ad0643aaf856fdfd9e3cb3ef69fb1485a8755dd0b890086f7"
+    },
+    {
+      "key": "src/index.ts",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:f5603a6435f46cecb5040b2afb318027528b4e87b81afade0c260cf7ed7066b2"
+    }
+  ]
+}

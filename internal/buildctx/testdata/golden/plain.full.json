@@ -1,0 +1,44 @@
+{
+  "fixture": "plain",
+  "case": "full",
+  "key": "path",
+  "source": "buildkit local export: FROM scratch + COPY . /",
+  "entries": [
+    {
+      "key": "Dockerfile",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:332f066693b4f92879598f3cf9338ae0ee67b3d3dd7aca8a4b29a8f218c7d3c3"
+    },
+    {
+      "key": "README.md",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:a8ddf935f2ec41303c1ab1cc0b45a0276949a4acf72b61e4e74386088e88871c"
+    },
+    {
+      "key": "go.mod",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:b54d66f2b7960919ede3cfc12752e99416429a7f3d2b8a8e3d5d1ba31042a94a"
+    },
+    {
+      "key": "main.go",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:55a60bb97151b2b4b680462447ce60ec34511b14fa10d77440c97b9777101566"
+    },
+    {
+      "key": "target",
+      "kind": "dir",
+      "mode": "0755",
+      "hash": ""
+    },
+    {
+      "key": "target/app.bin",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:58eaf5a78d580f5dbd49d31a5b733094169b31bfdf49055b74bcac2877d8f58c"
+    }
+  ]
+}

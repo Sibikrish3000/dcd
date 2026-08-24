@@ -1,0 +1,16 @@
+{
+  "name": "plain",
+  "comment": "No .dockerignore at all: everything is sent, including target/. Carries the missing_dockerignore rule and proves the walker does not invent exclusions.",
+  "dirs": [],
+  "symlinks": {},
+  "modes": {},
+  "cases": [
+    {
+      "name": "full",
+      "sources": ["."],
+      "dest": "/",
+      "key": "path",
+      "why": "absence of a .dockerignore must exclude nothing"
+    }
+  ]
+}

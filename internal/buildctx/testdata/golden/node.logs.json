@@ -1,0 +1,14 @@
+{
+  "fixture": "node",
+  "case": "logs",
+  "key": "base",
+  "source": "buildkit local export: FROM scratch + COPY *.log /",
+  "entries": [
+    {
+      "key": "keep.log",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:29b4bfa86c476fc3d1583749a6181b2e7d658aee14068c54ec0039e975b266b3"
+    }
+  ]
+}

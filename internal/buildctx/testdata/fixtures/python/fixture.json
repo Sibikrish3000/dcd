@@ -1,0 +1,23 @@
+{
+  "name": "python",
+  "comment": "Exercises **/__pycache__ at depth, a root-anchored /tmp that must not match sub/tmp, and a trailing-slash dir pattern.",
+  "dirs": [],
+  "symlinks": {},
+  "modes": {},
+  "cases": [
+    {
+      "name": "full",
+      "sources": ["."],
+      "dest": "/",
+      "key": "path",
+      "why": "/tmp anchoring is invisible in any narrower case"
+    },
+    {
+      "name": "apptree",
+      "sources": ["app"],
+      "dest": "/app/",
+      "key": "base",
+      "why": "__pycache__ must be filtered inside a subdirectory copy too"
+    }
+  ]
+}

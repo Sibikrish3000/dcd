@@ -1,0 +1,20 @@
+{
+  "fixture": "node",
+  "case": "srcdir",
+  "key": "base",
+  "source": "buildkit local export: FROM scratch + COPY src /src/",
+  "entries": [
+    {
+      "key": "client.ts",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:f4bb2797b542238ad0643aaf856fdfd9e3cb3ef69fb1485a8755dd0b890086f7"
+    },
+    {
+      "key": "index.ts",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:f5603a6435f46cecb5040b2afb318027528b4e87b81afade0c260cf7ed7066b2"
+    }
+  ]
+}

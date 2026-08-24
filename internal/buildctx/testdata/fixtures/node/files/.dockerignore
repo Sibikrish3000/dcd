@@ -1,0 +1,8 @@
+# build junk
+
+node_modules
+dist
+**/*.log
+!keep.log
+.git
+Dockerfile

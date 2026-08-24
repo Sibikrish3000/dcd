@@ -1,0 +1,20 @@
+{
+  "fixture": "node",
+  "case": "manifests",
+  "key": "base",
+  "source": "buildkit local export: FROM scratch + COPY package*.json /",
+  "entries": [
+    {
+      "key": "package-lock.json",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:f25e7d293543b03d1a2cab20f9827739fd644af8400382bc4f6a5124e46aead0"
+    },
+    {
+      "key": "package.json",
+      "kind": "file",
+      "mode": "0644",
+      "hash": "sha256:d8657889162209f7095812a78af2e755c27f262add5b7ec59c39d60c95c9c129"
+    }
+  ]
+}

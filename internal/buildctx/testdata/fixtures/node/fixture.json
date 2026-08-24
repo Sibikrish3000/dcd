@@ -1,0 +1,37 @@
+{
+  "name": "node",
+  "comment": "Exercises last-match-wins with a ! exception, a bare dir pattern, **/*.log at depth, an ignored Dockerfile, an exec-mode file, an empty dir and a symlink.",
+  "dirs": ["empty"],
+  "symlinks": { "link": "package.json" },
+  "modes": { "scripts/deploy.sh": "0755" },
+  "cases": [
+    {
+      "name": "full",
+      "sources": ["."],
+      "dest": "/",
+      "key": "path",
+      "why": "the whole-context set: the exact case .dockerignore fidelity is judged on"
+    },
+    {
+      "name": "manifests",
+      "sources": ["package*.json"],
+      "dest": "/",
+      "key": "base",
+      "why": "glob matching, and that a narrow COPY sees only its own files"
+    },
+    {
+      "name": "logs",
+      "sources": ["*.log"],
+      "dest": "/",
+      "key": "base",
+      "why": "build.log is ignored by **/*.log, keep.log is re-included by the later ! line"
+    },
+    {
+      "name": "srcdir",
+      "sources": ["src"],
+      "dest": "/src/",
+      "key": "base",
+      "why": "a directory source copies its contents, recursively"
+    }
+  ]
+}

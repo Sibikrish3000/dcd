@@ -97,9 +97,28 @@ type ContextSummary struct {
 	Files map[string]FileStat
 
 	// Truncated is set when the walk stopped early on a pathological context.
-	// A rule that would print a count must degrade to a qualitative message
-	// rather than a number it cannot stand behind.
+	// Counts are then genuinely short: a rule that would print a number must
+	// degrade to a qualitative message instead.
 	Truncated bool
+
+	// DirsTruncated is set when the depth cutoff dropped a directory that was
+	// sending files, so Dirs is an incomplete enumeration.
+	//
+	// It is a separate signal from Truncated on purpose, because the two
+	// degrade different things. Files are counted into every ancestor
+	// regardless of depth, so a hidden deep directory leaves the totals and
+	// every retained directory's counts exact — what is missing is the ability
+	// to name that directory. A rule that prints a count may proceed; a rule
+	// that enumerates directories (listing which build-output dirs to add to
+	// .dockerignore, say) must not present its list as exhaustive.
+	//
+	// Conflating the two would be worse than either: any repository with a
+	// path five levels deep would permanently suppress the counts that make
+	// findings land.
+	DirsTruncated bool
+	// HiddenDirs is how many such directories were dropped, for a rule that
+	// wants to say "and 3 more".
+	HiddenDirs int
 }
 
 // DirStat is one directory's census. Counts are recursive over regular files at

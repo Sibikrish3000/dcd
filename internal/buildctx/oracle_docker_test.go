@@ -112,7 +112,16 @@ func ensureBuilder(t *testing.T) string {
 		t.Skipf("docker daemon unreachable: %v\n%s", err, tail(string(out), 5))
 	}
 
-	const name = "dcd-oracle"
+	// A buildx builder is bound to the endpoint of the docker context that was
+	// active when it was created. Overriding the name is how the same goldens
+	// get verified against a different daemon — a podman socket locally, a real
+	// dockerd in CI — without editing this file:
+	//
+	//   DCD_ORACLE_BUILDER=dcd-oracle-dockerd go test -tags docker ./internal/buildctx -run Oracle
+	name := os.Getenv("DCD_ORACLE_BUILDER")
+	if name == "" {
+		name = "dcd-oracle"
+	}
 	if out, err := exec.Command("docker", "buildx", "inspect", name).CombinedOutput(); err == nil {
 		if bytes.Contains(out, []byte("docker-container")) {
 			return name

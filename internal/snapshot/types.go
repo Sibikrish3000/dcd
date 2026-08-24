@@ -120,20 +120,38 @@ type Step struct {
 }
 
 // Fileset is the set of context files an instruction would send.
+//
+// SetHash and Entries deliberately do not share a source. SetHash and Count
+// describe the complete set from the walk; Entries is a truncated, sorted list
+// kept for human-readable evidence. Deriving the hash from Entries would make a
+// change to file 2001 invisible, and dcd would report "nothing changed" while
+// the build rebuilt — the worst failure this tool has. Construct with
+// NewFileset, which is the only place the two are computed together.
 type Fileset struct {
 	Count     int     `json:"count"`
 	SetHash   string  `json:"set_hash"`
-	Truncated bool    `json:"truncated"` // Count > EntryCap; Entries holds a sample
+	Truncated bool    `json:"truncated"` // more entries than the cap; Entries is a sample
 	Entries   []Entry `json:"entries,omitempty"`
 }
 
 // Entry hashes content, mode and path. mtime is excluded deliberately, matching
 // BuildKit's content-based cache; including it produces constant phantom findings.
+//
+// The encoding is a contract shared with the diff engine and the renderers: a
+// directory's Path ends in "/" and its Hash is empty, and a symlink has
+// Mode "symlink" and Hash "link:<target>" — the link is recorded, never
+// followed.
 type Entry struct {
 	Path string `json:"path"`
-	Mode string `json:"mode"` // octal, e.g. "0644"
+	Mode string `json:"mode"` // octal, e.g. "0644", or "symlink"
 	Hash string `json:"hash"`
 }
+
+// IsDir reports whether the entry is a directory, per the path encoding above.
+func (e Entry) IsDir() bool { return len(e.Path) > 0 && e.Path[len(e.Path)-1] == '/' }
+
+// IsSymlink reports whether the entry is a symlink.
+func (e Entry) IsSymlink() bool { return e.Mode == "symlink" }
 
 // Mount is one RUN --mount.
 type Mount struct {

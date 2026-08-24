@@ -1,0 +1,115 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What dcd is
+
+A CLI that wraps `docker buildx build`, snapshots every build's cache-relevant inputs, and on the next build diffs against that snapshot to explain **why** a layer was not cached — with file-level evidence and root-cause vs. collateral attribution.
+
+The core insight the whole design rests on: BuildKit reports *that* a step was cached, never *why not*. The product is the local history store plus the diff. Do **not** attempt to reproduce BuildKit's internal cache keys; dcd computes an independent chain hash and diffs its own snapshots.
+
+## Specification documents
+
+- `IMPLEMENTATION.md` — the engineering brief: package layout, design principles, milestone order (M1–M7), non-goals. Where it disagrees with the design conversation, **this brief wins**.
+- `claude-chat.md` — the full design spec: tier system, snapshot schema, terminal report layouts, `--json` schema, Tier 4 static rule set. Git-ignored (private), so it may be absent in a fresh clone; the brief references it heavily.
+
+## Commands
+
+Go is at `/opt/homebrew/bin/go` (Go 1.27). Prepend `export PATH=/opt/homebrew/bin:$PATH` if `go` is not found.
+
+```bash
+go build ./...
+go vet ./...
+go test ./... -count=1                        # -count=1 defeats the test cache
+go test ./internal/dockerfile -run TestArgScope -v   # one test
+gofmt -w internal/                            # run before committing; CI-relevant
+```
+
+Docker-dependent tests are behind a build tag and are skipped by default:
+
+```bash
+go test -tags docker ./internal/buildctx -run Oracle           # verify goldens still match BuildKit
+go test -tags docker ./internal/buildctx -run Oracle -update   # regenerate goldens
+go vet -tags docker ./internal/buildctx                        # tagged files are invisible to plain vet
+```
+
+The oracle needs a BuildKit-capable builder. The default `docker` driver cannot export to a local directory, so a container-driver builder is created once and reused:
+
+```bash
+docker buildx create --name dcd-oracle --driver docker-container --bootstrap
+```
+
+This works against a Podman socket as well as dockerd — the socket only launches the container, and the BuildKit inside it is genuine. The test creates the builder itself if it is missing, and skips (not fails) when no daemon or no buildx is available.
+
+A buildx builder is bound to the endpoint of the docker context active when it was created, so verifying the same goldens against a different daemon means a different builder name:
+
+```bash
+DCD_ORACLE_BUILDER=dcd-oracle-dockerd go test -tags docker ./internal/buildctx -run Oracle
+```
+
+The checked-in goldens were generated through Podman-launched BuildKit and then verified byte-identical against real dockerd (Docker 29.5.2, Ubuntu 24.04, overlayfs, via colima). Re-verify on a Linux runner with dockerd whenever a fixture or the buildx version changes.
+
+## Architecture
+
+### Dependency direction is enforced by hand
+
+```
+cmd/dcd → invoke, buildctx, snapshot, dockerfile, diff, rules, report
+diff    → snapshot, model, rules
+rules   → dockerfile, model
+buildctx→ snapshot, rules          (constructs rules.ContextSummary)
+report  → model
+```
+
+`report` and `diff` must never import `invoke` or `buildctx`. The diff engine takes two `snapshot.Snapshot` values and returns `[]model.Finding` — it does no I/O, invokes no Docker, formats nothing. That is what makes it testable from hand-written fixtures, which is the project's main defense against complexity.
+
+Two deviations from the layout in `IMPLEMENTATION.md`, both deliberate:
+
+- **`internal/model` exists** and holds `Report`, `Verdict`, `Finding`, `Evidence`, `Fix`, `Step`. The brief puts `Finding` in `diff`, but `diff` invokes the Tier 4 rule engine and `rules` emit Findings, so `Finding` in either package is an import cycle. `model` is pure data.
+- **`internal/buildctx`, not `internal/context`** — a package named `context` shadows the standard library in every file importing both.
+
+### The four spine types
+
+`snapshot.Snapshot` (on-disk record), `snapshot.Step`, `model.Finding`, `rules.Rule`. All are plain serializable structs with no behavior; logic lives in functions that transform them. Do not add an `Explain()` method to `Finding` — rendering belongs to `report`.
+
+### Hashing rules that must not drift
+
+- Entries hash **content + mode + path**. **mtime is excluded on purpose** — BuildKit's cache is content-based, and hashing mtime produces constant phantom findings. `TestSetHashIgnoresMtime` guards this.
+- **All hashing lives in `internal/snapshot/hash.go`, and every hash is a pure function of sorted input.** Never range over a map to build hash input: Go randomizes map iteration, so the resulting phantom busts are intermittent across runs and near-impossible to chase. `ArgScopeHash` sorts keys for exactly this reason; `FilesetHash` sorts entries.
+- **`SetHash` and `Entries` must never share a source.** `Entries` is capped for storage (`EntryCap`, ~2000); `SetHash` and `Count` describe the *complete* set from the walk. A hash derived from the stored list would be blind to a change in file 2001 — dcd would report "nothing changed" while the build rebuilt, which is the worst failure this tool has. `snapshot.NewFileset(all, cap)` is the only correct constructor: it takes the full list, hashes and counts it, then truncates. `TestSetHashCoversEntriesBeyondTheCap` and `TestSetHashIsIndependentOfCap` guard both directions.
+- `Fileset` entry encoding is a contract consumed by tests and downstream packages: a directory's `Path` ends with `/` and carries an empty `Hash`; a symlink has `Mode == "symlink"` and `Hash == "link:<target>"` (the link is recorded, never followed). Directories participate in `SetHash` — an added empty directory is a real invalidation — but are excluded from `Fileset.Count`, which is the number the report prints.
+- `Norm` is the instruction text after ARG expansion, canonicalized: flags sorted, arguments JSON-quoted, so the same COPY written in shell and exec form produces one string.
+- Chain: `chain[i] = H(chain[i-1], norm[i], fileset_hash[i])`, seeded from the base image digest, or from `H(dep_stage.chain_final)` for a stage entered via `COPY --from`. Folding the cross-stage edge into the chain is what gives multi-stage root-cause attribution; `Stage.ChainFinal` exists for that seed.
+- `build_id = sha256(abs_context_path, dockerfile_relpath, target_stage, platform)`. Dockerfile contents and build-arg *values* are excluded deliberately — those are what gets diffed. Include them and every build is its own series with no baseline.
+
+### Semantics that are easy to get backwards
+
+- **Mount key participation**: `type=bind` affects the cache key; `type=cache`, `type=secret`, `tmpfs` and `ssh` do not. Users believe the opposite. Stored as `Mount.AffectsKey` so the decision is made once.
+- **`instructions.GetMounts` is half-parsed at parse time.** Without calling `cmd.Expand(expander)` first, BuildKit defers every mount field except `from` and leaves `Type` at its default `bind` — a cache mount then reads as a bind mount and lands in the key. `internal/dockerfile/parse.go` expands before reading mounts.
+- **`.dockerignore` anchoring lives in `ignorefile.ReadAll`, not `patternmatcher`.** ReadAll strips the leading `/`, which is what anchors `/tmp` to the context root. Feeding raw lines straight to `patternmatcher` tests a pipeline dcd does not run; `TestAnchoringHappensInTheReader` pins this.
+- **Ignored directories are never pruned during the walk.** A later `!` exception can re-include a path under an excluded directory, so pruning drops files BuildKit actually sends. Content is hashed for sent files only, which is where the time goes.
+- **ARG scope**: meta ARGs (before the first `FROM`) are in scope for `FROM` lines; a stage ARG must be redeclared to be in scope and does not cross stages. An ARG participates in the cache key of every step *after its declaration*, not only the steps that reference it — hence `Instruction.ArgsInScope` and `ArgScope`.
+- **`ContextSummary` is the zero-I/O boundary for static rules.** Every count is a Present/Sent pair (Sent is post-`.dockerignore`), so a rule answers "is `dist/` already ignored?" with `SentFiles == 0` rather than re-implementing last-match-wins. Rules must not stat, read, or shell out; `DockerignoreLines` is for phrasing sentences, never for matching. Sort map keys before emitting findings — golden output depends on it.
+- **`Truncated` and `DirsTruncated` degrade different things and must stay separate.** `Truncated` means the walk stopped early, so counts are genuinely short and a rule must fall back to a qualitative message. `DirsTruncated` means the depth-4 cutoff hid a directory that was sending files, so `Dirs` is an incomplete *enumeration* — but every count stays exact, because files are attributed to all ancestors regardless of depth. Conflating them would suppress counts in any repository with a five-level path, which is most of them.
+
+### Diagnosis tiers run in strict order, stopping at first hit
+
+Tier 0 (was caching possible at all: `mode=min`, missing `--cache-from`, platform mismatch, GHA eviction) gates everything. Then Tier 1 base image moved, Tier 2 chain divergence, Tier 3 chain identical but observed miss, Tier 4 static rules. **The ordering is the product** — checking Dockerfile instructions before checking `mode=min` confidently misdiagnoses the most common CI case.
+
+Never invent a Dockerfile reason for a miss the model cannot explain: emit `unexplained_miss` and dump evidence. Every finding carries structured evidence (file, field, before/after) and a `confidence` of `certain | likely | advisory`; `advisory` must never fail CI.
+
+`rules` is the only place built for extension — rules self-register via `init()` and `All()` sorts by name so goldens do not depend on map order. Elsewhere prefer a plain switch.
+
+## Testing discipline
+
+**The M1 gate is oracle-produced, not hand-written.** Expectations in `internal/buildctx/testdata/golden/` come from BuildKit itself: the oracle builds `FROM scratch` + the COPY under test with `--output type=local`, and that export is projected into a golden. The no-daemon test asserts the walker reproduces it; the tagged oracle test fails if BuildKit's semantics move. Never hand-edit a golden — regenerate with `-update` and read the diff.
+
+Fixtures live in `testdata/fixtures/<name>/` as `files/` plus a `fixture.json` manifest declaring the three things git cannot store: empty directories, symlinks, and exact modes. They are materialized into a temp dir per test, so they are identical on a fresh clone under any umask.
+
+Everything else is fixture-driven with no Docker: the diff engine gets table-driven tests over hand-written snapshot pairs, and renderers get golden files. When a new gate passes on the first run, mutate the implementation to confirm the test actually fails before trusting it.
+
+## Milestone status
+
+M1 (Dockerfile AST + context walk with `.dockerignore` filtering) is complete and green, including the oracle gate. M2 next: chain hashing, snapshot store with prune, `dcd export`/`dcd import` — the last of which ships in M2 rather than later, because the tool is worthless in CI without baseline restore. `cmd/dcd` is still empty.
+
+Non-goals: reproducing BuildKit's cache keys, auto-applying any fix with `safe: false` (instruction reordering can never be auto-applied), rewriting Dockerfiles, a daemon or telemetry, the legacy non-BuildKit builder.

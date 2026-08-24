@@ -292,37 +292,23 @@ func (c *Context) Fileset(spec CopySpec) (*snapshot.Fileset, error) {
 		}
 	}
 
-	paths := make([]string, 0, len(selected))
-	for p := range selected {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-
+	// Every selected entry, uncapped. The cap is applied by NewFileset, after
+	// the hash and the count have been taken from this complete list — the two
+	// must not share a source, or a change beyond the cap is invisible.
+	all := make([]snapshot.Entry, 0, len(selected))
 	byPath := c.index()
-	out := &snapshot.Fileset{}
-	hash := sha256.New()
-	for _, p := range paths {
+	for p := range selected {
 		e := byPath[p]
 		entry := snapshot.Entry{Path: e.Path, Mode: e.Mode, Hash: e.Hash}
 		if e.Dir {
 			// The trailing slash is how a directory is recognized downstream,
 			// and a directory carries no hash: its identity is its path and
-			// mode. It is in the set hash because an added empty directory is
-			// a real invalidation, and it is out of Count because it is not a
-			// file anyone edited.
+			// mode.
 			entry.Path += "/"
-		} else {
-			out.Count++
 		}
-		fmt.Fprintf(hash, "%s\x00%s\x00%s\n", entry.Path, entry.Mode, entry.Hash)
-		if len(out.Entries) < c.maxEntries {
-			out.Entries = append(out.Entries, entry)
-		} else {
-			out.Truncated = true
-		}
+		all = append(all, entry)
 	}
-	out.SetHash = "sha256:" + hex.EncodeToString(hash.Sum(nil))
-	return out, nil
+	return snapshot.NewFileset(all, c.maxEntries), nil
 }
 
 // normalizeSource cleans one COPY source. whole is true for the whole-context
@@ -465,7 +451,16 @@ func (c *Context) Summary(eco []rules.Ecosystem) rules.ContextSummary {
 	for p, d := range s.Dirs {
 		d.BuildOutput = outputs[path.Base(p)]
 		d.IgnoredWholly = d.PresentFiles > 0 && d.SentFiles == 0
-		if depth(p) > 4 && !d.BuildOutput {
+		if depth(p) > dirDepthCutoff && !d.BuildOutput {
+			// The files under this directory are still counted in every
+			// ancestor, so no total becomes wrong here — only the list of
+			// directories becomes incomplete. Say so when the dropped
+			// directory was actually sending something, so a rule that
+			// enumerates directories does not present its list as exhaustive.
+			if d.SentFiles > 0 {
+				s.DirsTruncated = true
+				s.HiddenDirs++
+			}
 			delete(s.Dirs, p)
 			continue
 		}
@@ -473,6 +468,11 @@ func (c *Context) Summary(eco []rules.Ecosystem) rules.ContextSummary {
 	}
 	return s
 }
+
+// dirDepthCutoff bounds the directory census. Build-output directories are
+// exempt at any depth, because ".next/cache  3 files" is a line the report
+// needs to be able to print.
+const dirDepthCutoff = 4
 
 // ancestors lists every directory containing a path, nearest last.
 func ancestors(p string) []string {

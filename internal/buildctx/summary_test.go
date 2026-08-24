@@ -151,4 +151,41 @@ func TestSummaryDepthCutoffKeepsBuildOutput(t *testing.T) {
 	if _, ok := s.Dirs["x/y/z/w/dist"]; !ok {
 		t.Error("Dirs dropped a deep build-output directory; that is the one the report names")
 	}
+
+	// The dropped directory was sending a file, so the enumeration is
+	// incomplete and must say so — while the counts, which are attributed to
+	// every ancestor regardless of depth, stay exact.
+	if !s.DirsTruncated || s.HiddenDirs == 0 {
+		t.Errorf("DirsTruncated=%v HiddenDirs=%d, want true and nonzero: a sending directory was hidden",
+			s.DirsTruncated, s.HiddenDirs)
+	}
+	if s.Truncated {
+		t.Error("Truncated = true from a depth cutoff; that flag means counts are short, and they are not")
+	}
+	if got := s.Dirs["a/b/c/d"].SentFiles; got != 1 {
+		t.Errorf("Dirs[a/b/c/d].SentFiles = %d, want 1: the hidden file is still counted in its ancestors", got)
+	}
+	if got := s.Dirs["a"].SentFiles; got != 1 {
+		t.Errorf("Dirs[a].SentFiles = %d, want 1: totals must not lose a deep file", got)
+	}
+}
+
+// TestSummaryDoesNotFlagHiddenDirsThatSendNothing keeps the signal meaningful:
+// an ignored tree buried deep is not an incomplete enumeration, because there
+// was nothing there to report.
+func TestSummaryDoesNotFlagHiddenDirsThatSendNothing(t *testing.T) {
+	f := loadFixture(t, "node")
+	root := f.materialize(t)
+	mkdirAll(t, root+"/node_modules/a/b/c/deep")
+	writeFile(t, root+"/node_modules/a/b/c/deep/index.js", "ignored")
+
+	ctx, err := Walk(Options{Root: root, Dockerfile: "Dockerfile"})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	s := ctx.Summary(nodeEco)
+
+	if s.DirsTruncated {
+		t.Errorf("DirsTruncated = true for %d hidden directories that send nothing", s.HiddenDirs)
+	}
 }

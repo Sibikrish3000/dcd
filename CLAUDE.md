@@ -54,12 +54,17 @@ The checked-in goldens were generated through Podman-launched BuildKit and then 
 ### Dependency direction is enforced by hand
 
 ```
-cmd/dcd → invoke, buildctx, snapshot, dockerfile, diff, rules, report
-diff    → snapshot, model, rules
-rules   → dockerfile, model
-buildctx→ snapshot, rules          (constructs rules.ContextSummary)
-report  → model
+cmd/dcd  → cli
+cli      → record, buildctx, dockerfile, snapshot   (+ invoke, diff, report later)
+record   → dockerfile, buildctx, snapshot           (assembly: AST + filesets → Snapshot)
+diff     → snapshot, model, rules
+rules    → dockerfile, model
+buildctx → snapshot, rules                          (constructs rules.ContextSummary)
+report   → model
+snapshot → nothing internal                         (leaf; keep it that way)
 ```
+
+`snapshot` is the data spine — types, hashes, store — and it is a **leaf** so that `diff`, `rules` and `report` can depend on it cheaply. Assembly is a separate responsibility with a much wider footprint, so it lives in `record`: `record.New(Options)` takes a parsed Dockerfile plus a walked context and returns a `*snapshot.Snapshot`, and `cmd/dcd` hands that to the store. Putting `BuildStages` in `snapshot` would drag the BuildKit AST behind every import of a plain struct. `go list -deps ./internal/snapshot | grep dcd` must print only `snapshot` itself.
 
 `report` and `diff` must never import `invoke` or `buildctx`. The diff engine takes two `snapshot.Snapshot` values and returns `[]model.Finding` — it does no I/O, invokes no Docker, formats nothing. That is what makes it testable from hand-written fixtures, which is the project's main defense against complexity.
 
@@ -108,8 +113,21 @@ Fixtures live in `testdata/fixtures/<name>/` as `files/` plus a `fixture.json` m
 
 Everything else is fixture-driven with no Docker: the diff engine gets table-driven tests over hand-written snapshot pairs, and renderers get golden files. When a new gate passes on the first run, mutate the implementation to confirm the test actually fails before trusting it.
 
+## Store and chain facts worth knowing before touching M3
+
+- **The chain is the spec's formula and nothing more**: `H(chain[i-1], norm[i], fileset[i])`. Build args are *not* a fourth input. An in-stage `ARG` is itself a step, its resolved value is in that step's `Norm`, and every later step inherits it through `chain[i-1]` — which is both sufficient and more precise. Hashing the in-scope arg map instead also folds in meta ARGs (in scope for `FROM` lines only) and busts every stage whenever any of them changes; `TestMetaArgDoesNotBustStagesThatDoNotRedeclareIt` guards this. `ArgScopeHash` still exists, for diff *evidence* only — display and correctness deliberately do not share a mechanism.
+- **Two cross-stage seams, different on purpose.** `FROM builder AS runtime` seeds the stage from `builder.ChainFinal`; `COPY --from=builder` folds `ChainFinal` into *that one step*, which is what puts attribution on the COPY line rather than the consuming stage's FROM. Both use `ChainFinal` only — never the dependency's chain history, or an early change upstream moves a downstream chain whose actual input never moved.
+- **Every hash field is length-prefixed** (`writeField`). Delimiter encodings are forgeable here: newlines are legal in Linux filenames and arbitrary in build-arg values, and `{"A":"1","B":"2"}` once collided with `{"A":"1\nB\x002"}`.
+- **Store layout**: `<root>/<build_id>/<unixnano>-<run>.json`, newest-first by filename so listing never parses timestamps or trusts mtime (which export/import would not preserve). Writes are write-then-rename. `KeepPerSeries = 5`.
+- **A missing or unreadable baseline is never an error.** `Latest` returns `(nil, nil)` for an unknown series, skips records with a mismatched schema, and skips corrupt files in favour of an older one. `--fail-on-waste` keyed on an error here would fail every first push to a new branch.
+- Run ids arrive from bundles written on other machines, so they are untrusted path input — `sanitize` keeps them inside their series directory.
+
 ## Milestone status
 
-M1 (Dockerfile AST + context walk with `.dockerignore` filtering) is complete and green, including the oracle gate. M2 next: chain hashing, snapshot store with prune, `dcd export`/`dcd import` — the last of which ships in M2 rather than later, because the tool is worthless in CI without baseline restore. `cmd/dcd` is still empty.
+M1 (Dockerfile AST + context walk with `.dockerignore` filtering) and M2 (chain hashing, snapshot store with prune, export/import) are complete and green, including the oracle gate.
+
+M2 ships four commands, none of which contact a daemon: `dcd record [context]` walks and snapshots, `dcd list` shows a series newest-first, and `dcd export` / `dcd import` move a series between machines. Try it end to end with `XDG_STATE_HOME=$(mktemp -d) go run ./cmd/dcd record .`.
+
+M3 next: wrap buildx with `--progress=rawjson`, parse step statuses and durations, capture env (buildx version, driver, parsed `--cache-from`/`--cache-to` including `mode=`, platform, resolved base digests). Resolved digests are the missing input for Tier 1 — a snapshot recorded by `dcd record` has none, so it cannot see an upstream tag move. Also in M3: replace the nanosecond `runID` in `internal/cli` with a real ULID.
 
 Non-goals: reproducing BuildKit's cache keys, auto-applying any fix with `safe: false` (instruction reordering can never be auto-applied), rewriting Dockerfiles, a daemon or telemetry, the legacy non-BuildKit builder.

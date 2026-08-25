@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"sort"
 )
 
@@ -43,9 +44,23 @@ func FilesetHash(all []Entry) string {
 	for _, e := range sorted {
 		// Path, mode and hash — never mtime, and never the entry's position,
 		// so an unchanged set hashes the same however it was walked.
-		fmt.Fprintf(h, "%s\x00%s\x00%s\n", e.Path, e.Mode, e.Hash)
+		writeField(h, e.Path)
+		writeField(h, e.Mode)
+		writeField(h, e.Hash)
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// writeField length-prefixes one value into the hash input.
+//
+// Delimiter-based encoding is ambiguous here: a path may legally contain a
+// newline on Linux, and a build-arg value may contain anything at all, so any
+// separator byte can be forged inside a field to look like a record boundary.
+// Two distinct sets would then hash identically and dcd would report "nothing
+// changed" on a build that really did change. A length prefix removes the
+// class of bug rather than betting on which bytes cannot occur.
+func writeField(h io.Writer, s string) {
+	fmt.Fprintf(h, "%d:%s", len(s), s)
 }
 
 // NewFileset builds a Fileset from the complete entry list, capping what is
@@ -81,6 +96,24 @@ func NewFileset(all []Entry, maxEntries int) *Fileset {
 	return f
 }
 
+// BuildID is the identity of a *series* of builds, not of one build.
+//
+// Dockerfile contents and build-arg values are excluded deliberately: those are
+// precisely what gets diffed. Include them and every build lands in its own
+// series, no baseline ever exists, and dcd is permanently in first-run mode.
+// What does belong here is anything that makes two builds incomparable — a
+// different context, a different Dockerfile path, a different target stage, a
+// different platform.
+func BuildID(absContextPath, dockerfileRelPath, targetStage, platform string) string {
+	h := sha256.New()
+	writeField(h, "build")
+	writeField(h, absContextPath)
+	writeField(h, dockerfileRelPath)
+	writeField(h, targetStage)
+	writeField(h, platform)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // ArgScopeHash hashes the build args in scope at a step.
 //
 // An ARG participates in the cache key of every step after its declaration,
@@ -96,7 +129,8 @@ func ArgScopeHash(scope map[string]string) string {
 
 	h := sha256.New()
 	for _, k := range keys {
-		fmt.Fprintf(h, "%s\x00%s\n", k, scope[k])
+		writeField(h, k)
+		writeField(h, scope[k])
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

@@ -94,6 +94,48 @@ func TestArgScopeHashIgnoresMapOrder(t *testing.T) {
 	}
 }
 
+// TestArgScopeHashNoticesAppearanceAndDisappearance covers the case the
+// value-change test cannot: a key that is not there at all.
+//
+// The spec's own Tier 2 example is NPM_FLAGS going from unset to
+// --legacy-peer-deps, and the reverse — an ARG dropped from the invocation — is
+// just as real. A hash can satisfy "changed value produces a different hash"
+// while being blind to a key that vanished, which would make dcd say nothing
+// changed on a build that legitimately rebuilt everything.
+func TestArgScopeHashNoticesAppearanceAndDisappearance(t *testing.T) {
+	withArg := map[string]string{"NODE_ENV": "production", "NPM_FLAGS": "--legacy-peer-deps"}
+	without := map[string]string{"NODE_ENV": "production"}
+
+	if ArgScopeHash(withArg) == ArgScopeHash(without) {
+		t.Error("removing NPM_FLAGS entirely did not change the hash")
+	}
+
+	// Declared-but-empty is not the same as never declared. An ARG with no
+	// value still participates in the cache key of every step below it, so the
+	// two states must be distinguishable.
+	empty := map[string]string{"NODE_ENV": "production", "NPM_FLAGS": ""}
+	if ArgScopeHash(empty) == ArgScopeHash(without) {
+		t.Error("an ARG declared with an empty value hashes the same as an absent one")
+	}
+	if ArgScopeHash(empty) == ArgScopeHash(withArg) {
+		t.Error("an empty value hashes the same as a set one")
+	}
+
+	// The encoding must not let a key and a value run together, or
+	// {"AB": "C"} and {"A": "BC"} would collide and an ARG rename would go
+	// unnoticed.
+	if ArgScopeHash(map[string]string{"AB": "C"}) == ArgScopeHash(map[string]string{"A": "BC"}) {
+		t.Error("key and value are ambiguously concatenated in the hash input")
+	}
+
+	// The same ambiguity across entries: two args must not hash like one.
+	pair := map[string]string{"A": "1", "B": "2"}
+	joined := map[string]string{"A": "1\nB\x002"}
+	if ArgScopeHash(pair) == ArgScopeHash(joined) {
+		t.Error("entry separator is ambiguous; two args collide with one")
+	}
+}
+
 // TestFilesetHashDistinguishesModeAndDirectories guards the two changes users
 // cannot see for themselves: a mode-only edit, and an added empty directory.
 func TestFilesetHashDistinguishesModeAndDirectories(t *testing.T) {

@@ -112,7 +112,7 @@ func recordCmd() *cobra.Command {
 				File:        parsed,
 				Context:     walked,
 				BuildID:     buildID,
-				Run:         runID(time.Now()),
+				Run:         record.NewRun(time.Now()),
 				ToolVersion: Version,
 				Now:         time.Now(),
 				Env: snapshot.Env{
@@ -280,11 +280,4 @@ func parseKeyValues(in []string) (map[string]string, error) {
 	next:
 	}
 	return out, nil
-}
-
-// runID is a sortable, collision-resistant identifier for one run. It is not a
-// ULID yet — M3 brings one in with the invoker — but it is monotonic per
-// nanosecond and unique enough for a local store.
-func runID(now time.Time) string {
-	return fmt.Sprintf("%d", now.UTC().UnixNano())
 }

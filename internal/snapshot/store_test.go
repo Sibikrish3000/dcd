@@ -152,6 +152,190 @@ func TestPruneTrimsABacklogInOneCall(t *testing.T) {
 	}
 }
 
+// TestLatestSkipsAFailedBuild: a failed build's record describes only the
+// steps that ran, so diffing against it would report every step it never
+// reached as a change that never happened.
+func TestLatestSkipsAFailedBuild(t *testing.T) {
+	s := openTemp(t)
+	if err := s.Write(sample("series-a", "clean", day(1))); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := s.Write(withFailure(sample("series-a", "failed", day(2)), 1)); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	got, err := s.Latest("series-a")
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got == nil || got.Run != "clean" {
+		t.Errorf("Latest = %+v, want the older clean record", got)
+	}
+}
+
+// TestLatestPrefersACleanBaselineOverANewerDegradedOne: recency loses to
+// usability. A degraded record is a fallback, not a preference.
+func TestLatestPrefersACleanBaselineOverANewerDegradedOne(t *testing.T) {
+	s := openTemp(t)
+	if err := s.Write(sample("series-a", "clean", day(1))); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := s.Write(withDegraded(sample("series-a", "degraded", day(2)), "--progress=plain")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	got, err := s.Latest("series-a")
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got == nil || got.Run != "clean" {
+		t.Errorf("Latest = %+v, want the older clean record over the newer degraded one", got)
+	}
+}
+
+// TestLatestFallsBackToADegradedBaseline: a degraded record's chains are
+// complete — only its observations are missing — so it beats no_baseline. The
+// caller lowers confidence on the strength of the returned Degraded field.
+func TestLatestFallsBackToADegradedBaseline(t *testing.T) {
+	s := openTemp(t)
+	if err := s.Write(withDegraded(sample("series-a", "older", day(1)), "--progress=plain")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := s.Write(withDegraded(sample("series-a", "newer", day(2)), "unparseable rawjson")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	got, err := s.Latest("series-a")
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got == nil {
+		t.Fatal("Latest returned nil when a degraded-but-complete record was available")
+	}
+	if got.Run != "newer" {
+		t.Errorf("Latest = %s, want the newest degraded record", got.Run)
+	}
+	if !got.Degraded {
+		t.Error("returned record does not report itself degraded; the caller cannot lower confidence")
+	}
+}
+
+// TestLatestWithOnlyFailedSnapshotsIsNoBaseline: no_baseline is a verdict, not
+// an error — a --fail-on-waste gate keyed on an error here would fail CI.
+func TestLatestWithOnlyFailedSnapshotsIsNoBaseline(t *testing.T) {
+	s := openTemp(t)
+	for i := 1; i <= 3; i++ {
+		if err := s.Write(withFailure(sample("series-a", runName(i), day(i)), 1)); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+
+	got, err := s.Latest("series-a")
+	if err != nil {
+		t.Fatalf("Latest returned an error for an all-failed series: %v", err)
+	}
+	if got != nil {
+		t.Errorf("Latest = %+v, want nil: every record in the series failed", got)
+	}
+}
+
+// TestLatestDoesNotResurrectAFailedDegradedSnapshot: the failure rule excludes
+// a record outright, and the degraded fallback must not smuggle it back in.
+func TestLatestDoesNotResurrectAFailedDegradedSnapshot(t *testing.T) {
+	s := openTemp(t)
+	both := withDegraded(withFailure(sample("series-a", "failed-degraded", day(1)), 1), "--progress=plain")
+	if err := s.Write(both); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	got, err := s.Latest("series-a")
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got != nil {
+		t.Errorf("Latest = %+v, want nil: a failed record is excluded even when also degraded", got)
+	}
+}
+
+// TestLatestAcceptsARecordWrittenBeforeTheOutcomeFieldsExisted is the upgrade
+// guard, and the reason ExitCode's polarity is what it is.
+//
+// The record is planted as a raw JSON literal with no exit_code or degraded
+// keys at all — exactly what is sitting in users' stores today. Building it
+// via sample() would silently pass by writing the fields, testing nothing.
+func TestLatestAcceptsARecordWrittenBeforeTheOutcomeFieldsExisted(t *testing.T) {
+	s := openTemp(t)
+	dir := filepath.Join(s.Root(), "series-a")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	legacy := `{
+  "schema": 1,
+  "tool_version": "0.2.0",
+  "build_id": "series-a",
+  "run": "legacy",
+  "ts": "2026-08-01T12:00:00Z",
+  "duration_ms": 4200,
+  "env": {"platform": "linux/arm64"},
+  "bases": [{"stage": "builder", "ref": "node:20", "digest": "sha256:base"}],
+  "stages": [{"name": "builder", "index": 0, "chain_final": "sha256:final",
+    "steps": [{"n": 1, "instr": "FROM", "norm": "FROM node:20", "chain": "sha256:step1"}]}]
+}`
+	if err := os.WriteFile(filepath.Join(dir, fileName(day(1), "legacy")), []byte(legacy), 0o644); err != nil {
+		t.Fatalf("plant: %v", err)
+	}
+
+	got, err := s.Latest("series-a")
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got == nil {
+		t.Fatal("a record written before the outcome fields existed is no longer a valid baseline; " +
+			"every user's history would vanish on upgrade")
+	}
+	if got.Run != "legacy" {
+		t.Errorf("Latest = %s, want legacy", got.Run)
+	}
+}
+
+// TestPruneKeepsTheNewestUsableBaseline: recency alone is the wrong criterion.
+// Five consecutive failures would otherwise evict the last clean record —
+// exactly when someone is rebuilding repeatedly and most wants an explanation.
+func TestPruneKeepsTheNewestUsableBaseline(t *testing.T) {
+	s := openTemp(t)
+	dir := filepath.Join(s.Root(), "series-a")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	plant := func(snap *Snapshot) {
+		body, err := jsonBytes(snap)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fileName(snap.TS, snap.Run)), body, 0o644); err != nil {
+			t.Fatalf("plant: %v", err)
+		}
+	}
+	// Oldest is the only clean record; the five newest all failed.
+	plant(sample("series-a", "clean", day(1)))
+	for i := 2; i <= 6; i++ {
+		plant(withFailure(sample("series-a", runName(i), day(i)), 1))
+	}
+
+	if err := s.Prune("series-a"); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+
+	got, err := s.Latest("series-a")
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got == nil || got.Run != "clean" {
+		t.Errorf("Latest after prune = %+v, want the rescued clean record: "+
+			"five failures must not evict the last usable baseline", got)
+	}
+}
+
 func TestPruneIsPerSeries(t *testing.T) {
 	s := openTemp(t)
 	for i := 1; i <= 7; i++ {
@@ -372,6 +556,16 @@ func sample(buildID, run string, ts time.Time) *Snapshot {
 			ChainFinal: "sha256:final",
 		}},
 	}
+}
+
+func withFailure(snap *Snapshot, code int) *Snapshot {
+	snap.ExitCode = code
+	return snap
+}
+
+func withDegraded(snap *Snapshot, why string) *Snapshot {
+	snap.Degraded, snap.DegradedReason = true, why
+	return snap
 }
 
 func jsonBytes(snap *Snapshot) ([]byte, error) {

@@ -74,6 +74,18 @@ type Verdict struct {
 	Confidence Confidence  `json:"confidence"`
 	Summary    string      `json:"summary"`
 	RootCause  *string     `json:"root_cause"` // finding id, nil if none
+
+	// Roots is how many independent root causes were found.
+	//
+	// RootCause stays singular deliberately — it is a pointer to the one
+	// representative worth leading with, not the answer itself, and the full
+	// set is already in findings[] with per-step attribution in steps[].cause.
+	// This count exists so a consumer can implement a CI policy stricter than
+	// dcd's own without re-deriving it by filtering findings: "more than one
+	// root" is a meaningful signal on its own, and a build can carry a second
+	// root that costs nothing today and real time as soon as the first is
+	// fixed.
+	Roots int `json:"roots"`
 }
 
 // Finding is one piece of evidence-backed reasoning. Never accuse without

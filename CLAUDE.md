@@ -87,6 +87,17 @@ Two deviations from the layout in `IMPLEMENTATION.md`, both deliberate:
 - Chain: `chain[i] = H(chain[i-1], norm[i], fileset_hash[i])`, seeded from the base image digest, or from `H(dep_stage.chain_final)` for a stage entered via `COPY --from`. Folding the cross-stage edge into the chain is what gives multi-stage root-cause attribution; `Stage.ChainFinal` exists for that seed.
 - `build_id = sha256(abs_context_path, dockerfile_relpath, target_stage, platform)`. Dockerfile contents and build-arg *values* are excluded deliberately — those are what gets diffed. Include them and every build is its own series with no baseline.
 
+### Adding a field to a persisted struct: the zero value must mean "old record", never "condemned"
+
+Every new field on `snapshot.Snapshot` (or anything else the store writes) is read back from JSON that predates it, where the key is simply absent and Go fills in the zero value. So the zero value is not a default you get to choose freely — it is the value **every record already on disk** will report.
+
+Two rules, both learned from a near-miss in M5, and both due again in M6 and M7 as those milestones add fields:
+
+- **Orient the field so its zero value is the benign, "assume fine / unknown" case.** `ExitCode int` zero-valued is `0` = clean, which is correct for old records *and* for `dcd record`. The `BuildOK bool` this replaced would have zero-valued to `false` = failed, silently emptying every existing user's baseline pool on upgrade — no error, no log line, just `no_baseline` for a build cycle while the tool looks like it is working normally. That class of bug is invisible precisely because nothing fails.
+- **The decode test must plant raw JSON with the key absent** — a literal in the test file, not a struct built by a helper with the field left unset. A struct-based test passes trivially because the field exists in memory either way; only the JSON literal exercises the path a real upgrade takes. `TestLatestAcceptsARecordWrittenBeforeTheOutcomeFieldsExisted` is the pattern to copy.
+
+When a field genuinely cannot be oriented that way, bump `SchemaVersion` instead and let `Latest` skip the old records honestly. Silently reinterpreting them is the one option that is never acceptable.
+
 ### Semantics that are easy to get backwards
 
 - **Mount key participation**: `type=bind` affects the cache key; `type=cache`, `type=secret`, `tmpfs` and `ssh` do not. Users believe the opposite. Stored as `Mount.AffectsKey` so the decision is made once.
@@ -97,9 +108,11 @@ Two deviations from the layout in `IMPLEMENTATION.md`, both deliberate:
 - **`ContextSummary` is the zero-I/O boundary for static rules.** Every count is a Present/Sent pair (Sent is post-`.dockerignore`), so a rule answers "is `dist/` already ignored?" with `SentFiles == 0` rather than re-implementing last-match-wins. Rules must not stat, read, or shell out; `DockerignoreLines` is for phrasing sentences, never for matching. Sort map keys before emitting findings — golden output depends on it.
 - **`Truncated` and `DirsTruncated` degrade different things and must stay separate.** `Truncated` means the walk stopped early, so counts are genuinely short and a rule must fall back to a qualitative message. `DirsTruncated` means the depth-4 cutoff hid a directory that was sending files, so `Dirs` is an incomplete *enumeration* — but every count stays exact, because files are attributed to all ancestors regardless of depth. Conflating them would suppress counts in any repository with a five-level path, which is most of them.
 
-### Diagnosis tiers run in strict order, stopping at first hit
+### Diagnosis tiers run in strict order, stopping at first hit — but the stop is stage-scoped, not global
 
 Tier 0 (was caching possible at all: `mode=min`, missing `--cache-from`, platform mismatch, GHA eviction) gates everything. Then Tier 1 base image moved, Tier 2 chain divergence, Tier 3 chain identical but observed miss, Tier 4 static rules. **The ordering is the product** — checking Dockerfile instructions before checking `mode=min` confidently misdiagnoses the most common CI case.
+
+**"Stop at first hit" applies per stage, not to the whole build.** Tier 1 claims the stages whose base digest moved (plus their transitive downstream) and Tier 2 runs on the remainder — rather than a single Tier 1 hit anywhere suppressing Tier 2 everywhere. A base move in one trivial stage must not hide a real root in an unrelated one. The tiers still stop in order *within* a stage.
 
 Never invent a Dockerfile reason for a miss the model cannot explain: emit `unexplained_miss` and dump evidence. Every finding carries structured evidence (file, field, before/after) and a `confidence` of `certain | likely | advisory`; `advisory` must never fail CI.
 
@@ -122,6 +135,42 @@ Everything else is fixture-driven with no Docker: the diff engine gets table-dri
 - **A missing or unreadable baseline is never an error.** `Latest` returns `(nil, nil)` for an unknown series, skips records with a mismatched schema, and skips corrupt files in favour of an older one. `--fail-on-waste` keyed on an error here would fail every first push to a new branch.
 - Run ids arrive from bundles written on other machines, so they are untrusted path input — `sanitize` keeps them inside their series directory.
 
+### Not every recorded snapshot can serve as a baseline
+
+`dcd build` writes a record even when the build failed (its evidence is the whole point) and even when observation was degraded. Neither is sound to diff against, so `Latest` filters where the other store methods do not:
+
+- **A nonzero `ExitCode` is skipped outright.** That record describes only the steps that ran — everything after the failure carries `ObservedNotRun` — so diffing against it reports steps that never ran as changes that never happened. It also makes Tier 3 meaningless: "chain identical but not cached" says nothing about a step that never executed.
+- **A `Degraded` record is a fallback, not a skip.** Its chains are complete (they are computed statically); only its observations are missing. `Latest` prefers any clean record, even an older one, and returns a degraded one only when nothing better exists — the caller lowers confidence by reading `snap.Degraded` off the returned record, so there is no second return value to drift.
+- **`ExitCode`'s polarity is load-bearing.** Zero means clean, and it is also what `dcd record` produces and what every record written before the field existed decodes to. A `BuildOK bool` would have zero-valued to `false`, making every snapshot already on disk read as a failed build and silently emptying the baseline pool on upgrade. `TestLatestAcceptsARecordWrittenBeforeTheOutcomeFieldsExisted` plants a raw JSON literal with no `exit_code` key at all, which is the only form of that test that actually proves anything.
+- **`Prune` retains the newest *usable* record** on top of the newest `KeepPerSeries`. Recency alone would let five consecutive failures evict the last clean baseline — exactly when someone is rebuilding repeatedly and most wants an explanation — silently defeating the selection `Latest` just did. Worst case is one extra file.
+- **The filter lives only in `Latest`.** `Export` stays unfiltered because it transports *history*: filtering would hard-error `"nothing to export"` for a series whose last five builds failed, and would destroy the receiver's ability to see that they failed (the receiver's own `Latest` filters anyway). `List` stays unfiltered for a decisive reason rather than a judgment call — **`Prune` calls `List`**, so a filtered `List` would make failed records unprunable and grow the series directory without bound. `dcd list` labels each record's baseline eligibility instead, because "list shows five runs but dcd says no baseline" is otherwise an unanswerable support ticket.
+
+### Tier 2 is multi-root: a build is a DAG, not one chain
+
+Independent stages build concurrently, so a bust in `builder` and a bust in an unrelated `assets` stage are **two roots**, not one root plus collateral. `internal/diff`'s `findRoots` classifies per stage, walking steps by **index within the stage** (never by `Step.N`, which renumbers when an instruction is inserted):
+
+- `Norm` differs → local cause, checked **unconditionally, including on a `COPY --from` step**. An edited `--chown` on a line whose producer also moved is two real simultaneous causes, not one.
+- `Fileset.SetHash` differs → local cause. A `--from` step never has a fileset, so the two cases are mutually exclusive by construction.
+- An edge step whose producer's `ChainFinal` moved → collateral, attributed to that specific producer (so a report names *which* stage, not a vague "downstream").
+- A structural difference (step count, or `Instr` at a position) → `causeShape`, and the walk **stops** for that stage. Continuing would compare a `RUN`'s `Norm` against a `COPY`'s and report a cause at every remaining position.
+
+**There is deliberately no "eliminate origins downstream of another origin" pass, and adding one would be a regression.** A pure-collateral stage has zero local causes and never becomes a candidate, so elimination has nothing to remove; but a stage that consumes a busted producer *and* has its own independent change is downstream of that producer, so elimination would delete a genuine, separately-actionable root. `TestConsumerWithItsOwnChangeIsAlsoARoot` pins this.
+
+**Every local cause is reported, not just the first per stage**, and each is charged **counterfactually**. `localCause.WastedMS` is the missed time from that root's own step onward plus every stage transitively downstream of it — so a secondary root carries what it will cost *once the primary ahead of it is fixed*, not the zero it contributes today. Reporting zero would make a real cache bug look free and keep it invisible until someone fixed the primary and it abruptly appeared.
+
+The consequence to hold onto: **per-root waste deliberately overlaps and does not sum to `Build.WastedMS`.** A secondary charges for a subset of its primary's steps, and two producers feeding one consumer both charge for that consumer's steps. They answer different questions — a root's figure is "what does this cost me", the build's is "what did this build actually waste". Only the latter is a total.
+
+This is also why `--fail-on-waste` needs no extra predicate beyond its threshold: a root's step set is always a subset of the build's missed steps, so `Build.WastedMS` already covers anything a root could charge. `Verdict.Roots` is exposed in the JSON for consumers who want a stricter policy of their own ("fail if more than one root"), not because dcd's own gate needs it. The M7 safeguard still stands on top: `no_baseline` and `cache_unavailable` downgrade to a warning and exit 0 regardless of flags.
+
+**A root is therefore not necessarily the first miss in its stage.** Renderers and `model.Step.Cause` assignment must read the computed cause, never re-derive it from position — that is what the bold-`MISS`-vs-dim-`miss` distinction depends on.
+
+Two snapshot details `findRoots` has to respect, both easy to get wrong:
+
+- **`Edge.From` is not canonical stage identity.** `Edge.To` is `identity()`'s output, but `Edge.From` holds the literal `--from=` text or base expression, and because `record` keys its stage table by *both* name and index, `COPY --from=0` against a stage declared `AS builder` records `Edge.From == "0"`. `resolveProducer` resolves name-first, then index. An unresolvable value (`COPY --from=nginx:latest`, an external image) is an anomaly, never a nil dereference.
+- **`snapshot.Step` has no `From` field**, so `Edge{To, Step}` is the only structured record of a cross-stage consumption; edges are indexed by `Step.N`, which is build-wide unique.
+
+`findRoots` returns no `error`, deliberately: every input is in memory, and every degenerate case (a vanished stage, an unresolvable edge, a baseline recorded by `dcd record` against a current from `dcd build` so digests are resolved on only one side) is an *anomaly the user needs to see*, not a reason to abandon the diagnosis.
+
 ## Milestone status
 
 M1 (Dockerfile AST + context walk with `.dockerignore` filtering) and M2 (chain hashing, snapshot store with prune, export/import) are complete and green, including the oracle gate.
@@ -143,6 +192,12 @@ Three things follow directly from "dcd invokes the build, so it must not get in 
 **The stderr tee must always drain to EOF, not just on the happy path.** `Build` pipes stderr through `io.MultiWriter` to both the caller's writer and `ParseProgress`; if the parser returns early (an oversized single line trips its scanner's `ErrTooLong` before reaching the stream's actual end, say), nothing else was reading the pipe, and the still-writing child process blocks on it forever — the whole invocation hangs with no error, which is worse than any wrong diagnosis. `Build`'s goroutine unconditionally runs `io.Copy(io.Discard, pr)` after the parse attempt regardless of outcome, so this can't happen. Caught by an actual timeout during development, not by inspection — worth remembering as a general shape: any early return from the reader side of a live-process pipe needs an unconditional drain after it, or the process on the other end can hang. It is also invisible reviewing either half alone: the parser returning early is correct in isolation, the pipe needing a drain is correct in isolation, and the bug lives only in the seam between two correct components.
 
 M4 is complete: the five Tier 4 static rules, self-registered in `internal/rules`, plus the shared ecosystem detector (`Detect`) and workspace detector (`buildctx` writes `ContextSummary.Workspace`/`WorkspaceHint`). Not yet wired into `cmd/dcd` — that lands with M6's renderer, since there is no report package yet to print a `[]model.Finding` to a terminal.
+
+M5 is in progress. Landed so far: build-outcome fields on the snapshot (`ExitCode`/`Degraded`/`DegradedReason`) with baseline selection and `Prune` honouring them, and `internal/diff`'s `findRoots` — the multi-root Tier 2 walk. Still to come in M5: Tier 0's cache-possible checks, Tier 1 base-move detection, Tier 3 unexplained-miss, and assembling a `rootSet` into `[]model.Finding` and a `model.Report`.
+
+When that assembly lands, two decisions are already made and should not be relitigated: `model.Verdict.RootCause` **stays singular** (`*string`) — it is a pointer into `findings[]`, not the answer, and multi-root detail is already fully carried by `findings[]` plus per-step `model.Step.Cause`, so widening it to an array would break the shipped `--json` schema for information already in the payload. Multiplicity goes in the free-text `Summary` ("Cache broke in 2 independent places: ..."). The representative is chosen by a documented tie-break so goldens stay stable: lowest `Tier`, then highest `Impact.WastedMS`, then earliest (stage index, step index), then lexicographic finding ID.
+
+Also deferred deliberately: **coalescing findings by evidence identity**. Two unrelated stages both running `COPY . .` when one source file changed are two correct independent roots but *one* fix, and that reads as two problems. The fix belongs at the evidence layer (same changed build arg, overlapping changed paths → one finding with multiple locations and a union `impact.steps`), applied *after* root-finding — not in the DAG walk, which cannot see it.
 
 ### `rules.Run` forces `Confidence: Advisory` and `Fix.Safe: false` on every finding, overriding whatever a rule set
 

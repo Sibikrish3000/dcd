@@ -274,6 +274,12 @@ func recordFromResult(root, buildID string, f commonFlags, buildArgsMap map[stri
 		ToolVersion: Version,
 		Now:         start,
 		DurationMS:  time.Since(start).Milliseconds(),
+		// result.ExitCode is authoritative here: invoke.Build sets it
+		// unconditionally from the same variable its *BuildError carries, and
+		// RunE has already returned for every error that means "nothing ran".
+		ExitCode:       result.ExitCode,
+		Degraded:       result.Degraded,
+		DegradedReason: result.DegradedReason,
 		Env: snapshot.Env{
 			Platform:  f.platform,
 			Target:    f.target,
@@ -451,8 +457,8 @@ func listCmd() *cobra.Command {
 				return nil
 			}
 			for _, m := range metas {
-				fmt.Fprintf(c.OutOrStdout(), "%s  %s  schema %d\n",
-					m.TS.UTC().Format(time.RFC3339), m.Run, m.Schema)
+				fmt.Fprintf(c.OutOrStdout(), "%s  %s  schema %d  %s\n",
+					m.TS.UTC().Format(time.RFC3339), m.Run, m.Schema, baselineNote(m))
 			}
 			return nil
 		},
@@ -462,6 +468,22 @@ func listCmd() *cobra.Command {
 }
 
 // --- helpers -------------------------------------------------------------
+
+// baselineNote explains, per listed record, whether it can serve as a
+// baseline. Without this the store's selection is invisible: "dcd list shows
+// five runs but dcd says no baseline" is otherwise unanswerable.
+func baselineNote(m snapshot.Meta) string {
+	switch {
+	case m.Schema != snapshot.SchemaVersion:
+		return "not a baseline (schema " + fmt.Sprint(m.Schema) + ")"
+	case m.ExitCode != 0:
+		return fmt.Sprintf("not a baseline (build exited %d)", m.ExitCode)
+	case m.Degraded:
+		return "baseline (degraded observation)"
+	default:
+		return "baseline"
+	}
+}
 
 func writer(c *cobra.Command, path string) (io.Writer, func(), error) {
 	if path == "" || path == "-" {

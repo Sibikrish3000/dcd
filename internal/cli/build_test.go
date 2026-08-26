@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -103,9 +104,15 @@ func TestBuildRecordsASnapshotOnSuccess(t *testing.T) {
 		t.Errorf("output claims degraded observation on a full rawjson run: %q", out)
 	}
 
-	snap := latestSnapshot(t, store, ctx)
+	snap := newestRecordOnDisk(t, store, ctx)
 	if snap.Stages[0].ChainFinal == "" {
 		t.Error("recorded snapshot has no chain")
+	}
+	if snap.ExitCode != 0 || snap.Degraded {
+		t.Errorf("clean build recorded ExitCode=%d Degraded=%v, want 0/false", snap.ExitCode, snap.Degraded)
+	}
+	if baselineSnapshot(t, store, ctx) == nil {
+		t.Error("a clean, fully observed record was not offered as a baseline")
 	}
 	if snap.Bases[0].Digest == "" {
 		t.Error("recorded snapshot has no resolved base digest; --metadata-file was not wired through")
@@ -139,9 +146,19 @@ func TestBuildStillRecordsOnFailureAndPropagatesExitCode(t *testing.T) {
 
 	// The evidence must still be there: a snapshot was written despite the
 	// nonzero exit.
-	snap := latestSnapshot(t, store, ctx)
+	snap := newestRecordOnDisk(t, store, ctx)
 	if snap.Stages[0].ChainFinal == "" {
 		t.Error("no snapshot recorded for a failed build; the evidence was discarded")
+	}
+	if snap.ExitCode != 17 {
+		t.Errorf("recorded ExitCode = %d, want 17: the outcome must reach the record", snap.ExitCode)
+	}
+
+	// ...and it must not be offered as a baseline. Both halves matter: the
+	// record is kept for its evidence, and refused for diffing, because every
+	// step after the failure never ran.
+	if base := baselineSnapshot(t, store, ctx); base != nil {
+		t.Errorf("a failed build was offered as a baseline (run %s)", base.Run)
 	}
 }
 
@@ -183,6 +200,23 @@ func TestBuildHonoursExplicitProgressPassthrough(t *testing.T) {
 	if !strings.Contains(out, "degraded observation") {
 		t.Errorf("output = %q, want it to disclose degraded observation for --progress=plain", out)
 	}
+
+	// The disclosure must reach the record too, not just stdout: baseline
+	// selection reads the snapshot, and a future run has no access to this
+	// terminal output.
+	snap := newestRecordOnDisk(t, store, ctx)
+	if !snap.Degraded {
+		t.Error("recorded Degraded = false for a --progress=plain run")
+	}
+	if snap.DegradedReason == "" {
+		t.Error("recorded DegradedReason is empty; the renderer would have nothing to print")
+	}
+
+	// Degraded is still usable as a baseline when nothing better exists — its
+	// chains are complete, only its observations are missing.
+	if baselineSnapshot(t, store, ctx) == nil {
+		t.Error("a degraded-but-complete record was refused as a baseline; it is the documented fallback")
+	}
 }
 
 // --- helpers -------------------------------------------------------------
@@ -196,23 +230,55 @@ func rawjsonSample(t *testing.T) string {
 	return string(b)
 }
 
-func latestSnapshot(t *testing.T, storeRoot, ctxRoot string) *snapshot.Snapshot {
+func seriesOf(t *testing.T, storeRoot, ctxRoot string) (*snapshot.Store, string) {
 	t.Helper()
 	abs, err := filepath.Abs(ctxRoot)
 	if err != nil {
 		t.Fatalf("abs: %v", err)
 	}
-	buildID := snapshot.BuildID(abs, "Dockerfile", "", "")
 	st, err := snapshot.Open(storeRoot)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	return st, snapshot.BuildID(abs, "Dockerfile", "", "")
+}
+
+// newestRecordOnDisk reads the most recent record written for the series,
+// bypassing Store.Latest entirely.
+//
+// The distinction matters: Latest answers "what can serve as a baseline" and
+// deliberately refuses a record from a failed build. A test asserting that a
+// failed build still *wrote* its evidence has to look at the file, or it would
+// be asserting the opposite of what it means.
+func newestRecordOnDisk(t *testing.T, storeRoot, ctxRoot string) *snapshot.Snapshot {
+	t.Helper()
+	st, buildID := seriesOf(t, storeRoot, ctxRoot)
+	metas, err := st.List(buildID)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(metas) == 0 {
+		t.Fatal("no snapshot recorded")
+	}
+	body, err := os.ReadFile(metas[0].Path)
+	if err != nil {
+		t.Fatalf("read %s: %v", metas[0].Path, err)
+	}
+	var snap snapshot.Snapshot
+	if err := json.Unmarshal(body, &snap); err != nil {
+		t.Fatalf("decode %s: %v", metas[0].Path, err)
+	}
+	return &snap
+}
+
+// baselineSnapshot is what the diff engine would actually get. It may be nil,
+// which is the no_baseline case and a legitimate assertion.
+func baselineSnapshot(t *testing.T, storeRoot, ctxRoot string) *snapshot.Snapshot {
+	t.Helper()
+	st, buildID := seriesOf(t, storeRoot, ctxRoot)
 	snap, err := st.Latest(buildID)
 	if err != nil {
 		t.Fatalf("Latest: %v", err)
-	}
-	if snap == nil {
-		t.Fatal("no snapshot recorded")
 	}
 	return snap
 }

@@ -94,6 +94,61 @@ func TestNewRecordsIdentityAndSchema(t *testing.T) {
 	}
 }
 
+// TestNewCarriesTheBuildOutcome: baseline selection reads these off the
+// record, so a build outcome that stops at the CLI is a baseline that cannot
+// be filtered.
+func TestNewCarriesTheBuildOutcome(t *testing.T) {
+	f := parse(t, "FROM alpine\nRUN echo hi\n")
+	snap, err := New(Options{
+		File:           f,
+		BuildID:        "b1",
+		Run:            "r1",
+		Now:            time.Now(),
+		ExitCode:       17,
+		Degraded:       true,
+		DegradedReason: "--progress=plain",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if snap.ExitCode != 17 {
+		t.Errorf("ExitCode = %d, want 17", snap.ExitCode)
+	}
+	if !snap.Degraded || snap.DegradedReason != "--progress=plain" {
+		t.Errorf("Degraded=%v reason=%q, want true/--progress=plain", snap.Degraded, snap.DegradedReason)
+	}
+}
+
+// TestNewDefaultsToACleanOutcome pins the polarity that keeps existing records
+// and every `dcd record` snapshot usable as a baseline.
+func TestNewDefaultsToACleanOutcome(t *testing.T) {
+	f := parse(t, "FROM alpine\nRUN echo hi\n")
+	snap, err := New(Options{File: f, BuildID: "b1", Run: "r1", Now: time.Now()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if snap.ExitCode != 0 || snap.Degraded {
+		t.Errorf("ExitCode=%d Degraded=%v, want a clean outcome by default", snap.ExitCode, snap.Degraded)
+	}
+}
+
+// TestNewInfersDegradedFromAReasonAlone: a caller that sets only the reason
+// still gets a record that filters correctly — the same force-it-here rule as
+// build-arg redaction.
+func TestNewInfersDegradedFromAReasonAlone(t *testing.T) {
+	f := parse(t, "FROM alpine\nRUN echo hi\n")
+	snap, err := New(Options{
+		File: f, BuildID: "b1", Run: "r1", Now: time.Now(),
+		DegradedReason: "rawjson progress could not be parsed",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if !snap.Degraded {
+		t.Error("Degraded = false despite a DegradedReason being set")
+	}
+}
+
 func TestNewRecordsBasesWithPinning(t *testing.T) {
 	f := parse(t, "FROM node:20 AS builder\nRUN npm ci\n\nFROM alpine@sha256:deadbeef AS runtime\nRUN echo hi\n")
 	snap, err := New(Options{

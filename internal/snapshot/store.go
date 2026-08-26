@@ -80,6 +80,13 @@ type Meta struct {
 	TS      time.Time
 	Schema  int
 	Path    string
+
+	// ExitCode and Degraded mirror the snapshot's own fields so that dcd list
+	// can show why a record Latest passed over is not serving as a baseline.
+	// Without them, "list shows five runs but dcd says no baseline" is an
+	// unexplainable support ticket — this is what makes the skip discoverable.
+	ExitCode int
+	Degraded bool
 }
 
 // Write stores a snapshot and prunes the series to KeepPerSeries.
@@ -184,17 +191,38 @@ func (s *Store) List(buildID string) ([]Meta, error) {
 	return out, nil
 }
 
-// Latest returns the most recent readable snapshot of a series, or nil when the
-// series has none — which is the no_baseline case, not an error.
+// Latest returns the most recent snapshot of a series that can serve as a
+// baseline, or nil when the series has none — which is the no_baseline case,
+// not an error.
 //
-// Snapshots written under an incompatible schema are skipped rather than
-// returned as an error: after a version bump the honest answer is "no baseline",
-// not a crash.
+// Three kinds of record are passed over, for three different reasons:
+//
+//   - An incompatible schema. After a version bump the honest answer is "no
+//     baseline", not a crash.
+//   - An unreadable file. A truncated write from a killed CI job costs one
+//     build's history, not the whole series.
+//   - A build that exited nonzero. Its record describes only the steps that
+//     ran, so diffing against it reports every step it never reached as a
+//     change that never happened — a confident accusation built on absence.
+//     It also makes Tier 3 meaningless: "chain identical but not cached" says
+//     nothing against a baseline where the step never executed.
+//
+// A degraded record is different in kind and is not skipped: its chains are
+// complete (they are computed statically), only its observations are missing.
+// It is used only when nothing better exists, and the caller lowers the
+// verdict's confidence on the strength of the returned snapshot's own Degraded
+// field — the record carries its own provenance, so there is no second return
+// value that can drift from it.
+//
+// One pass, not two: List is already newest-first, so remembering the first
+// degraded candidate while scanning on for a clean one avoids re-decoding
+// every file when the fallback is taken.
 func (s *Store) Latest(buildID string) (*Snapshot, error) {
 	metas, err := s.List(buildID)
 	if err != nil {
 		return nil, err
 	}
+	var degraded *Snapshot
 	for _, m := range metas {
 		if m.Schema != SchemaVersion {
 			continue
@@ -203,12 +231,27 @@ func (s *Store) Latest(buildID string) (*Snapshot, error) {
 		if err != nil {
 			continue
 		}
-		return snap, nil
+		if snap.ExitCode != 0 {
+			continue
+		}
+		if !snap.Degraded {
+			return snap, nil
+		}
+		if degraded == nil {
+			degraded = snap
+		}
 	}
-	return nil, nil
+	return degraded, nil
 }
 
-// Prune trims a series to the newest KeepPerSeries snapshots.
+// Prune trims a series to the newest KeepPerSeries snapshots, plus the newest
+// record that could still serve as a baseline.
+//
+// The extra retention exists because recency alone is the wrong criterion here.
+// Five consecutive failed builds — precisely the situation where someone is
+// rebuilding over and over and most wants an explanation — would otherwise
+// evict the last clean record and drop the series to no_baseline, which
+// silently defeats the selection Latest just did. Worst case is one extra file.
 func (s *Store) Prune(buildID string) error {
 	metas, err := s.List(buildID)
 	if err != nil {
@@ -217,12 +260,42 @@ func (s *Store) Prune(buildID string) error {
 	if len(metas) <= KeepPerSeries {
 		return nil
 	}
-	for _, m := range metas[KeepPerSeries:] {
+
+	kept, doomed := metas[:KeepPerSeries], metas[KeepPerSeries:]
+
+	// Only rescue a record when the ordinary cut leaves no usable baseline
+	// behind; in the common case this costs nothing beyond the kept set.
+	rescue := ""
+	if newestUsable(kept) == "" {
+		rescue = newestUsable(doomed)
+	}
+
+	for _, m := range doomed {
+		if m.Path == rescue {
+			continue
+		}
 		if err := os.Remove(m.Path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("snapshot: prune: %w", err)
 		}
 	}
 	return nil
+}
+
+// newestUsable returns the path of the newest record Latest would accept as a
+// baseline, or "" when there is none. Candidates are newest-first, as List
+// returns them.
+func newestUsable(candidates []Meta) string {
+	for _, m := range candidates {
+		if m.Schema != SchemaVersion {
+			continue
+		}
+		snap, err := readSnapshot(m.Path)
+		if err != nil || snap.ExitCode != 0 {
+			continue
+		}
+		return m.Path
+	}
+	return ""
 }
 
 // Bundle is the export/import envelope.
@@ -330,12 +403,21 @@ func readMeta(path string) (Meta, error) {
 	defer f.Close()
 
 	var head struct {
-		Schema int       `json:"schema"`
-		Run    string    `json:"run"`
-		TS     time.Time `json:"ts"`
+		Schema   int       `json:"schema"`
+		Run      string    `json:"run"`
+		TS       time.Time `json:"ts"`
+		ExitCode int       `json:"exit_code"`
+		Degraded bool      `json:"degraded"`
 	}
 	if err := json.NewDecoder(f).Decode(&head); err != nil {
 		return Meta{}, err
 	}
-	return Meta{Run: head.Run, TS: head.TS, Schema: head.Schema, Path: path}, nil
+	return Meta{
+		Run:      head.Run,
+		TS:       head.TS,
+		Schema:   head.Schema,
+		Path:     path,
+		ExitCode: head.ExitCode,
+		Degraded: head.Degraded,
+	}, nil
 }

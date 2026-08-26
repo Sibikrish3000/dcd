@@ -42,6 +42,14 @@ type Options struct {
 	Now time.Time
 	// DurationMS is the wall time of the build itself, zero for a dry run.
 	DurationMS int64
+
+	// ExitCode is the build's own exit code, zero when no build was invoked.
+	// See snapshot.Snapshot.ExitCode for why the polarity matters.
+	ExitCode int
+	// Degraded and DegradedReason record that observation was incomplete —
+	// a --progress mode other than rawjson, or an unparseable stream.
+	Degraded       bool
+	DegradedReason string
 }
 
 // New records a build.
@@ -76,10 +84,16 @@ func New(opts Options) (*snapshot.Snapshot, error) {
 		Run:         opts.Run,
 		TS:          opts.Now.UTC(),
 		DurationMS:  opts.DurationMS,
-		Env:         env,
-		Bases:       basesOf(opts.File, opts.Bases),
-		Stages:      stages,
-		Edges:       edges,
+		ExitCode:    opts.ExitCode,
+		// A reason without the flag is still degraded: normalize here rather
+		// than trust every caller to set both, the same reasoning that puts
+		// RedactArgs below instead of at each call site.
+		Degraded:       opts.Degraded || opts.DegradedReason != "",
+		DegradedReason: opts.DegradedReason,
+		Env:            env,
+		Bases:          basesOf(opts.File, opts.Bases),
+		Stages:         stages,
+		Edges:          edges,
 	}, nil
 }
 

@@ -26,6 +26,33 @@ type Snapshot struct {
 	TS          time.Time `json:"ts"`
 	DurationMS  int64     `json:"duration_ms"`
 
+	// ExitCode is the exit code of the build that produced this snapshot:
+	// buildx's own, propagated unchanged.
+	//
+	// The polarity is deliberate and load-bearing. Zero means "clean", and it
+	// is also what a snapshot recorded without invoking a build (dcd record)
+	// carries, and what every snapshot written before this field existed
+	// decodes to. A bool named the other way round — BuildOK, zero-valued
+	// false — would make every record already on disk read as a failed build
+	// and silently vanish from the baseline pool on upgrade.
+	//
+	// A nonzero code means the build stopped part-way, so this record
+	// describes only the steps that ran: every step after the failure carries
+	// Observation ObservedNotRun. Store.Latest refuses it as a baseline for
+	// exactly that reason — diffing against it would report steps that never
+	// ran as changes that never happened.
+	ExitCode int `json:"exit_code"`
+
+	// Degraded marks a snapshot whose observation is incomplete: a --progress
+	// mode other than rawjson, or a rawjson stream that did not parse. The
+	// record is still diffable — chains are computed statically, from the
+	// Dockerfile and the context — but per-step cache status and timings are
+	// absent, so a verdict derived from it cannot be certain. Baseline
+	// selection prefers a non-degraded record and falls back to this one,
+	// lowering confidence rather than reporting no_baseline.
+	Degraded       bool   `json:"degraded,omitempty"`
+	DegradedReason string `json:"degraded_reason,omitempty"`
+
 	Env    Env     `json:"env"`
 	Bases  []Base  `json:"bases"`
 	Stages []Stage `json:"stages"`

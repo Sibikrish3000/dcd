@@ -42,9 +42,16 @@ type Input struct {
 // copied before a dependency install.
 type Ecosystem struct {
 	Name      string   // node | python | go | rust | ruby | php | java
-	Manifests []string // package.json, package-lock.json, ...
-	Outputs   []string // dist/, .next/, target/, __pycache__/, ...
-	// InstallCmds are the command prefixes that indicate a dependency install.
+	Manifests []string // package.json, package-lock.json, ... — for display
+	// ManifestGlobs is what a rule matches a COPY source against to decide
+	// whether it is manifest-scoped. Separate from Manifests because a COPY
+	// commonly names a glob ("package*.json") rather than every file; keeping
+	// the match patterns apart from the display names means widening one
+	// never silently changes the other.
+	ManifestGlobs []string
+	Outputs       []string // dist/, .next/, target/, __pycache__/, ...
+	// InstallCmds are the command substrings that indicate a dependency
+	// install, matched against a RUN instruction's normalized text.
 	InstallCmds []string
 }
 
@@ -68,6 +75,16 @@ type ContextSummary struct {
 	// consistent file field. Empty when the Dockerfile lives outside the
 	// context.
 	Dockerfile string
+
+	// Workspace is set when the context root looks like a monorepo workspace
+	// — an npm/yarn/pnpm "workspaces" key, a pnpm-workspace.yaml, a
+	// turbo.json, or a Cargo [workspace] table. manifest_copied_with_source
+	// reads this: in a workspace, COPY . . before install is often the
+	// pragmatic correct answer, because the install needs every package's
+	// manifest across the tree, not just the root's. WorkspaceHint names
+	// which signal fired, for the finding's own wording.
+	Workspace     bool
+	WorkspaceHint string
 
 	HasDockerignore bool
 	// DockerignorePath is ".dockerignore", or "<dockerfile>.dockerignore" when
@@ -184,10 +201,27 @@ func All() []Rule {
 
 // Run executes every registered rule and returns their findings in rule-name
 // order. IDs are assigned by the caller, which owns the report's numbering.
+//
+// Every finding's Confidence is forced to Advisory, and every Fix's Safe is
+// forced to false, here — after a rule runs, not trusted from what it set.
+// The whole engine is Tier 4: "no history required" advice, and the spec is
+// explicit that advisory findings must never fail CI. Depending on every rule
+// author to set Confidence correctly forever is exactly the kind of thing
+// that goes right for years and then ships one rule with Certain, and a
+// --fail-on-waste gate turns a style suggestion into a broken pipeline. This
+// is the same move as redacting build-arg secrets in record.New rather than
+// trusting every caller to remember: put the safety property where nothing
+// downstream can forget it.
 func Run(in Input) []model.Finding {
 	var out []model.Finding
 	for _, r := range All() {
-		out = append(out, r.Check(in)...)
+		for _, f := range r.Check(in) {
+			f.Confidence = model.Advisory
+			if f.Fix != nil {
+				f.Fix.Safe = false
+			}
+			out = append(out, f)
+		}
 	}
 	return out
 }

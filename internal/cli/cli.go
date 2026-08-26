@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sibikrish3000/dcd/internal/buildctx"
 	"github.com/sibikrish3000/dcd/internal/dockerfile"
+	"github.com/sibikrish3000/dcd/internal/invoke"
 	"github.com/sibikrish3000/dcd/internal/record"
 	"github.com/sibikrish3000/dcd/internal/snapshot"
 )
@@ -21,8 +23,15 @@ import (
 // Version is the tool version written into snapshots.
 const Version = "0.2.0"
 
-// Root builds the command tree.
+// Root builds the command tree, wired to the real process launcher and the
+// real `docker` on PATH.
 func Root() *cobra.Command {
+	return newRoot(invoke.NewProcess(), invoke.NewRunner())
+}
+
+// newRoot is the injectable constructor: tests pass a fake Process and Runner
+// so `dcd build` is exercised end to end without a real docker/buildx binary.
+func newRoot(proc invoke.Process, runner invoke.Runner) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "dcd",
 		Short:         "Explain why a Docker build did not cache",
@@ -31,7 +40,7 @@ func Root() *cobra.Command {
 	}
 	root.PersistentFlags().String("store", "", "history store root (default ~/.local/state/dcd)")
 
-	root.AddCommand(recordCmd(), exportCmd(), importCmd(), listCmd())
+	root.AddCommand(recordCmd(), exportCmd(), importCmd(), listCmd(), buildCmd(proc, runner))
 	return root
 }
 
@@ -67,6 +76,220 @@ func (f *commonFlags) series(args []string) (root, buildID string, err error) {
 func openStore(c *cobra.Command) (*snapshot.Store, error) {
 	root, _ := c.Flags().GetString("store")
 	return snapshot.Open(root)
+}
+
+func buildCmd(proc invoke.Process, runner invoke.Runner) *cobra.Command {
+	var f commonFlags
+	var buildArgs, cacheFrom, cacheTo []string
+	var pull, noCache bool
+
+	c := &cobra.Command{
+		Use:   "build [context] [-- extra buildx flags]",
+		Short: "Run docker buildx build and record what it observed",
+		Long: "Invokes docker buildx build with dcd's own --progress and --metadata-file\n" +
+			"flags (or the ones you already gave it, honored exactly), streams its\n" +
+			"output to your terminal live, and records a snapshot of what happened.\n\n" +
+			"Anything after -- is forwarded to buildx verbatim. dcd's exit code is\n" +
+			"buildx's own: a failed build still leaves a snapshot for the steps that\n" +
+			"did run, but dcd exits nonzero exactly when the build did.",
+		// A custom validator, not cobra.MaximumNArgs(1): with `--` passthrough
+		// present, cobra hands RunE every token after the dash as part of
+		// args too, and MaximumNArgs would count those against the limit.
+		// Only what precedes the dash is the context positional.
+		Args: func(c *cobra.Command, args []string) error {
+			n := len(args)
+			if at := c.ArgsLenAtDash(); at >= 0 {
+				n = at
+			}
+			if n > 1 {
+				return fmt.Errorf("accepts at most 1 context argument, received %d", n)
+			}
+			return nil
+		},
+		RunE: func(c *cobra.Command, args []string) error {
+			var contextArgs, extra []string
+			if at := c.ArgsLenAtDash(); at >= 0 {
+				contextArgs, extra = args[:at], args[at:]
+			} else {
+				contextArgs = args
+			}
+
+			root, buildID, err := f.series(contextArgs)
+			if err != nil {
+				return err
+			}
+			store, err := openStore(c)
+			if err != nil {
+				return err
+			}
+
+			engine := invoke.CheckEngine(runner)
+			if !engine.OK {
+				hint := invoke.ContainerignoreHint(root)
+				return fmt.Errorf("dcd requires BuildKit; wrapping podman build or another non-BuildKit builder is unsupported: %s%s",
+					engine.Reason, hint)
+			}
+
+			parsedArgs, err := parseKeyValues(buildArgs)
+			if err != nil {
+				return err
+			}
+
+			// dcd owns --progress and --metadata-file, but never silently
+			// overrides them: if the user already typed one after `--`, pull
+			// its value out and forward the rest, rather than emitting a
+			// second, conflicting flag.
+			var progressMode, metadataFile string
+			if v, rest, ok := invoke.ExtractFlag(extra, "progress"); ok {
+				progressMode, extra = v, rest
+			}
+			if v, rest, ok := invoke.ExtractFlag(extra, "metadata-file"); ok {
+				metadataFile, extra = v, rest
+			}
+
+			start := time.Now()
+			result, buildErr := invoke.Build(proc, invoke.BuildOptions{
+				Context:      root,
+				Dockerfile:   f.dockerfile,
+				Target:       f.target,
+				Platform:     f.platform,
+				BuildArgs:    parsedArgs,
+				CacheFrom:    cacheFrom,
+				CacheTo:      cacheTo,
+				Pull:         pull,
+				NoCache:      noCache,
+				ProgressMode: progressMode,
+				MetadataFile: metadataFile,
+				ExtraArgs:    extra,
+				Stdout:       c.OutOrStdout(),
+				Stderr:       c.ErrOrStderr(),
+			})
+			var buildFailed *invoke.BuildError
+			if buildErr != nil && !errors.As(buildErr, &buildFailed) {
+				// Nothing ran far enough to observe: no snapshot to write.
+				return buildErr
+			}
+
+			snap, err := recordFromResult(root, buildID, f, parsedArgs, result, start, pull, noCache)
+			if err != nil {
+				// The build produced evidence but dcd could not turn it into a
+				// snapshot (e.g. the Dockerfile changed under it mid-build).
+				// The build's own outcome still governs the exit code.
+				fmt.Fprintln(c.ErrOrStderr(), "dcd: could not record a snapshot:", err)
+			} else if err := store.Write(snap); err != nil {
+				fmt.Fprintln(c.ErrOrStderr(), "dcd: could not write snapshot:", err)
+			} else {
+				fmt.Fprintf(c.OutOrStdout(), "dcd: recorded %s  series %s  %d stages",
+					snap.Run, buildID[:12], len(snap.Stages))
+				if result.Degraded {
+					fmt.Fprintf(c.OutOrStdout(), "  (degraded observation: %s)", result.DegradedReason)
+				}
+				fmt.Fprintln(c.OutOrStdout())
+			}
+
+			if buildFailed != nil {
+				return &exitCodeError{code: buildFailed.ExitCode}
+			}
+			return nil
+		},
+	}
+	addCommonFlags(c, &f)
+	c.Flags().StringArrayVar(&buildArgs, "build-arg", nil, "build arg, KEY=VALUE (repeatable)")
+	c.Flags().StringArrayVar(&cacheFrom, "cache-from", nil, "cache source (repeatable)")
+	c.Flags().StringArrayVar(&cacheTo, "cache-to", nil, "cache destination (repeatable)")
+	c.Flags().BoolVar(&pull, "pull", false, "always attempt to pull a newer base image")
+	c.Flags().BoolVar(&noCache, "no-cache", false, "disable the build cache entirely")
+	// --progress and --metadata-file are deliberately not declared as typed
+	// flags here: they arrive only through the `--` passthrough and are pulled
+	// out of it in RunE with invoke.ExtractFlag, so a user's exact invocation
+	// (or its absence) is preserved rather than reinterpreted.
+	return c
+}
+
+// exitCodeError carries a specific process exit code through cobra's error
+// return, without printing a message of its own — the build's own output
+// already told the user what happened.
+type exitCodeError struct{ code int }
+
+func (e *exitCodeError) Error() string { return fmt.Sprintf("build exited with status %d", e.code) }
+
+// ExitCode extracts the intended process exit code from an error returned by
+// a command, defaulting to 1 for any other error.
+func ExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ec *exitCodeError
+	if errors.As(err, &ec) {
+		return ec.code
+	}
+	return 1
+}
+
+// IsBuildExit reports whether err is a propagated buildx exit code rather than
+// a dcd-side failure. `dcd build` streamed the build's own output already, so
+// a caller printing errors should not print a redundant message for this case
+// — the build already explained itself.
+func IsBuildExit(err error) bool {
+	var ec *exitCodeError
+	return errors.As(err, &ec)
+}
+
+// recordFromResult builds a snapshot from a completed (possibly failed) build,
+// folding in resolved base digests and per-step observations when available.
+func recordFromResult(root, buildID string, f commonFlags, buildArgsMap map[string]string, result *invoke.Result, start time.Time, pull, noCache bool) (*snapshot.Snapshot, error) {
+	src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.dockerfile)))
+	if err != nil {
+		return nil, fmt.Errorf("read Dockerfile: %w", err)
+	}
+	parsed, err := dockerfile.Parse(src, dockerfile.ParseOptions{Path: f.dockerfile, BuildArgs: buildArgsMap})
+	if err != nil {
+		return nil, err
+	}
+	walked, err := buildctx.Walk(buildctx.Options{Root: root, Dockerfile: f.dockerfile})
+	if err != nil {
+		return nil, err
+	}
+
+	bases := map[string]snapshot.Base{}
+	if result.Metadata != nil {
+		images := result.Metadata.Images()
+		for _, st := range parsed.Stages {
+			id := st.Name
+			if id == "" {
+				id = fmt.Sprint(st.Index)
+			}
+			if img, ok := invoke.MatchImage(images, st.BaseExpr); ok {
+				bases[id] = snapshot.Base{Digest: img.Digest}
+			}
+		}
+	}
+
+	snap, err := record.New(record.Options{
+		File:        parsed,
+		Context:     walked,
+		Bases:       bases,
+		BuildID:     buildID,
+		Run:         record.NewRun(start),
+		ToolVersion: Version,
+		Now:         start,
+		DurationMS:  time.Since(start).Milliseconds(),
+		Env: snapshot.Env{
+			Platform:  f.platform,
+			Target:    f.target,
+			BuildArgs: buildArgsMap,
+			Pull:      pull,
+			NoCache:   noCache,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if result.Vertices != nil {
+		snap.Stages = invoke.Match(snap.Stages, result.Vertices)
+	}
+	return snap, nil
 }
 
 func recordCmd() *cobra.Command {

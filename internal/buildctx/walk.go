@@ -76,6 +76,9 @@ type Context struct {
 	ignorePath  string
 	hasIgnore   bool
 	truncated   bool
+
+	workspace     bool
+	workspaceHint string
 }
 
 // walkEntry is one observed path.
@@ -136,6 +139,10 @@ func Walk(opts Options) (*Context, error) {
 		return nil, err
 	}
 	sort.Slice(c.entries, func(i, j int) bool { return c.entries[i].Path < c.entries[j].Path })
+
+	if err := c.detectWorkspace(fsys); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -407,6 +414,8 @@ func (c *Context) Summary(eco []rules.Ecosystem) rules.ContextSummary {
 		Dirs:              map[string]rules.DirStat{},
 		Files:             map[string]rules.FileStat{},
 		Truncated:         c.truncated,
+		Workspace:         c.workspace,
+		WorkspaceHint:     c.workspaceHint,
 	}
 
 	outputs := buildOutputDirs(eco)

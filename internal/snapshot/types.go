@@ -113,11 +113,45 @@ type Step struct {
 	// so an ARG change can be attributed to the exact steps it invalidated.
 	ArgsUsed []string `json:"args_used,omitempty"`
 
-	Chain          string `json:"chain"`
-	ObservedCached bool   `json:"observed_cached"`
-	Skipped        bool   `json:"skipped"` // never ran (unused stage, short-circuit)
-	DurationMS     int64  `json:"duration_ms"`
+	Chain          string      `json:"chain"`
+	Observation    Observation `json:"observation"`
+	ObservedCached bool        `json:"observed_cached"` // meaningful only when Observation == ObservedRan or ObservedDeduplicated
+	DurationMS     int64       `json:"duration_ms"`     // meaningful only when Observation == ObservedRan or ObservedDeduplicated
 }
+
+// Observation classifies why a step does or does not have an observed status,
+// which is not the same question as whether it was cached.
+//
+// The distinction that matters: a step BuildKit never ran because dcd's static
+// step model and BuildKit's own DAG disagree (ObservedMissing) must not look
+// identical to a step BuildKit never ran for a well-understood reason
+// (ObservedNotRun, ObservedDeduplicated). Collapsing them into one "skipped"
+// bit hides a real model divergence behind ordinary, harmless cases forever —
+// dcd would silently stop noticing when its own step accounting had drifted
+// from what BuildKit actually does. ObservedMissing is a Tier 3 condition:
+// evidence to dump, never a verdict to invent.
+type Observation string
+
+const (
+	// ObservedRan means a vertex was found and matched to this step; Cached
+	// and DurationMS come from it directly.
+	ObservedRan Observation = "ran"
+	// ObservedNotRun means the whole stage produced no vertices at all, which
+	// happens when --target selects a stage that does not depend on this one.
+	// Expected and harmless.
+	ObservedNotRun Observation = "not_run"
+	// ObservedDeduplicated means this step's stage clearly ran, but BuildKit
+	// merged this step's vertex with an identical one elsewhere in the build —
+	// the common case being two stages sharing an identical base image, where
+	// only one FROM vertex is ever emitted. Cached and DurationMS are borrowed
+	// from the vertex that stands in for it, because the underlying operation
+	// really did run (or hit) exactly once, for both stages.
+	ObservedDeduplicated Observation = "deduplicated"
+	// ObservedMissing means the stage otherwise produced vertices, this step's
+	// did not, and it is not the shared-base case above. dcd's step model and
+	// BuildKit's DAG have diverged for a reason dcd does not understand.
+	ObservedMissing Observation = "missing"
+)
 
 // Fileset is the set of context files an instruction would send.
 //

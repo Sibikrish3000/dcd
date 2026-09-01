@@ -270,6 +270,14 @@ func TestFailOnWasteSkipsOnNoBaseline(t *testing.T) {
 // is not one of the two exempt codes, and Build.WastedMS is honestly nonzero
 // from the real observed durations. That combination must fail the gate.
 func TestFailOnWasteFailsWhenThresholdExceeded(t *testing.T) {
+	// detectCI reads these from the ambient environment, not from anything
+	// this test controls — on a real CI runner (GitHub Actions sets CI=true)
+	// they would otherwise leak in, halt Tier 0 on "no --cache-from in CI",
+	// and make the gate never see the waste this test means to exercise.
+	t.Setenv("CI", "")
+	t.Setenv("GITHUB_ACTIONS", "")
+	t.Setenv("GITLAB_CI", "")
+
 	ctx := filepath.Join(t.TempDir(), "repo")
 	write(t, ctx, "Dockerfile", interleavedEnvDockerfile)
 	store := t.TempDir()
@@ -466,13 +474,6 @@ func runBuild(t *testing.T, proc invoke.Process, runner invoke.Runner, store, ct
 
 func runBuildErr(t *testing.T, proc invoke.Process, runner invoke.Runner, store, ctx string, extra ...string) (string, error) {
 	t.Helper()
-	// detectCI reads these from the ambient environment, not from anything
-	// the test controls — on a real CI runner (GitHub Actions sets CI=true)
-	// they would otherwise leak in and make every test that doesn't call out
-	// a CI scenario non-deterministic depending on where it runs.
-	t.Setenv("CI", "")
-	t.Setenv("GITHUB_ACTIONS", "")
-	t.Setenv("GITLAB_CI", "")
 	root := newRoot(proc, runner)
 	var buf bytes.Buffer
 	root.SetOut(&buf)

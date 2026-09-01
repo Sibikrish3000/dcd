@@ -402,3 +402,123 @@ Every path both dcd and buildx touch, and how they're resolved:
 Two invariants easy to break:
 - **`invoke` must not set `cmd.Dir`.** User-supplied relative `--metadata-file` works only because buildx writes it and dcd reads it from the *same* cwd.
 - **dcd must not start resolving passthrough paths.** `--cache-to type=local,dest=./cache` has exactly one correct interpretation (buildx's cwd).
+
+## Future roadmap — ideas, not commitments
+
+Everything below is post-v1 and deliberately *not* built. The **Non-goals**
+section above still wins: a roadmap item that quietly reverses one of those is
+not a roadmap item, it's a rewrite. Items are roughly ordered by value over
+effort, and each notes why it was deferred rather than skipped — a deferral
+with no recorded reason gets re-litigated every time someone reads the code.
+
+### 1. Coalesce findings by evidence identity
+
+Two unrelated stages both running `COPY . .` when one source file changed are
+two correct independent roots but **one** fix. The report reads as two
+problems, which spends credibility the same way a permanent false positive
+does.
+
+The fix belongs at the evidence layer, applied *after* root-finding: same
+changed build arg, or overlapping changed paths → one finding with multiple
+locations and a union `impact.steps`. It must **not** go in the DAG walk, which
+cannot see it (the stages are genuinely unrelated) and which would delete a
+real root if it tried. Deferred because it needs a defensible identity
+predicate for "the same fix", and a wrong one merges two problems into one
+report line — strictly worse than the duplication it removes.
+
+### 2. Narrow `rules.Run`'s blanket `Fix.Safe = false` override
+
+`dockerignore_gap` already sets `Safe: true` on its own fix, documenting the
+spec's one designated auto-appliable case: appending lines to `.dockerignore`
+cannot break a build. `rules.Run` overrides it to `false` regardless, because
+Tier 4 must never fail CI and that property must not depend on every future
+rule author remembering to set `Confidence` correctly.
+
+The narrowing — an allowlist of rule IDs whose fixes are genuinely safe, rather
+than "everything, unconditionally" — is the prerequisite for any `dcd fix`
+subcommand. Note the ordering: the allowlist has to exist *before* the command,
+or the command becomes the thing deciding what is safe, which is exactly the
+inversion the blanket override was protecting against.
+
+### 3. Step alignment beyond the first structural difference
+
+`causeShape` stops a stage's walk when step counts differ or `Instr` differs at
+a position, because continuing would compare a `RUN`'s `Norm` against a
+`COPY`'s and manufacture a cause at every remaining position. Correct, and
+cheap, but it means one inserted instruction hides every real cause below it in
+that stage.
+
+A proper LCS alignment over `(Instr, Norm)` would recover them. Deferred
+because the failure mode of a *wrong* alignment is worse than the current
+honest truncation: a plausible-looking cause attributed to the wrong line.
+Any implementation needs the mutation-verified test discipline applied to the
+alignment itself, not just to the causes it produces.
+
+### 4. More CI renderers
+
+`detectCI` already distinguishes `github_actions`, `gitlab` and `other`, and
+Tier 0's `--cache-from` rule is gated on it — but only GitHub gets native
+output (annotations + job summary). GitLab CI (Code Quality JSON), CircleCI
+and Jenkins are all mechanical additions **provided the contract holds**: a
+renderer formats, it does not diagnose, and `go list -deps ./internal/report`
+must keep printing only `report`, `model` and `snapshot`. A new renderer that
+needs a new field is a signal to add the field to `model.Report`, never to let
+that one renderer compute it.
+
+### 5. Extended evidence: mounts, secrets, network
+
+`Mount.AffectsKey` already records the one thing users get backwards
+(`type=bind` participates in the cache key; `type=cache`, `type=secret`,
+`tmpfs` and `ssh` do not). The unbuilt half is *evidence* about them: a cache
+mount whose contents changed between builds explains a `RUN` that reran
+without any tracked input moving — currently a Tier 3 `unexplained_miss`,
+which is honest but unhelpful.
+
+This is the highest-value item on the list and also the one most likely to
+violate a design principle, because most ways of observing mount contents mean
+I/O from somewhere that currently has none. Any design has to say plainly
+which package does the reading, and it is not `rules` (zero I/O) or `diff`
+(pure function of two snapshots).
+
+### 6. Confirm remote-cache eviction instead of inferring it
+
+Tier 0 reports suspected eviction of a remote cache from the flags alone. A
+registry HEAD against the cache manifest would turn a suspicion into a fact.
+Deferred on principle rather than effort: it introduces dcd's first outbound
+network call, and "no daemon, no telemetry" is a promise users can currently
+verify by reading the import list. If this is ever built it must be
+opt-in-by-flag, never a silent default, and it must degrade to today's
+inference — not an error — when the registry is unreachable.
+
+### 7. Walk performance on large contexts
+
+Content hashing for sent files is where the walk's time goes. A local cache
+keyed on `(path, size, mtime) → content hash` would make repeated builds of a
+big context substantially cheaper.
+
+**The trap is one line away from the fix.** mtime may be a cache *key* for
+looking up a previously computed hash; it must never enter the hash itself.
+`TestSetHashIgnoresMtime` (`internal/buildctx/walk_test.go`) exists because
+hashing mtime produces constant phantom findings, and a "performance
+optimization" is exactly the shape of change that reintroduces it while every
+test still passes. Any implementation adds a test that a touched-but-unmodified
+file produces an identical `SetHash`.
+
+### 8. Snapshot schema migration
+
+`Latest` currently skips records whose `SchemaVersion` doesn't match, so a
+bump silently empties the baseline pool for one build cycle. That is the
+correct honest behaviour and much better than reinterpreting old records — but
+a migration path would preserve history across a bump instead of discarding it.
+
+Worth building only when a bump is actually needed. Until then the field
+orientation rule in `CLAUDE.md` ("the zero value must mean *old record*, never
+*condemned*") has avoided every bump so far, which is the cheaper answer.
+
+### Explicitly *not* on this roadmap
+
+To save the next reader the trip: reproducing BuildKit's cache keys, Buildah /
+`podman build` as a builder, auto-applying any `safe: false` fix, Dockerfile
+rewriting, and a daemon or telemetry are not deferred — they are refused. See
+**Non-goals**. Each has a reason recorded there, and none of the reasons is
+effort.

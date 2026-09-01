@@ -1,0 +1,5 @@
+# Force LF regardless of the checkout platform's core.autocrlf. Without this,
+# a Windows runner checks every file out with CRLF line endings, and gofmt
+# (which always normalizes to LF) then reports every single .go file as
+# unformatted even though none of them actually are.
+* text=auto eol=lf

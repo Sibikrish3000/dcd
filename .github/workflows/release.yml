@@ -47,7 +47,7 @@ jobs:
         env:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
-        run: go build -ldflags="-s -w -X github.com/sibikrish3000/dcd/cmd/dcd.Version=${{ github.ref_name }}" -o dist/${{ matrix.binary }} ./cmd/dcd
+        run: go build -ldflags="-s -w -X github.com/sibikrish3000/dcd/internal/cli.Version=${{ github.ref_name }}" -o dist/${{ matrix.binary }} ./cmd/dcd
 
       - name: Create archive (Unix)
         if: matrix.os != 'windows'

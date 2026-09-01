@@ -1,0 +1,13 @@
+dcd
+
+Copyright 2026 Sibi Krishnamoorthy
+
+This product includes software developed at or by:
+
+* github.com/spf13/cobra (Apache License 2.0)
+  Copyright 2013-2024 Steve Francia & The Cobra Authors
+
+Portions of this software may include other open source software licensed
+under the Apache License, Version 2.0 or other compatible licenses.
+A comprehensive list of dependencies and their licenses can be found
+by running `go mod graph` from the repository root.

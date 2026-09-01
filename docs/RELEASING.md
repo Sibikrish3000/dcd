@@ -67,7 +67,9 @@ The GitHub Actions Release workflow will:
    - Binary downloads
    - Checksums for verification
    - Auto-generated release notes
-5. **Update CHANGELOG.md** with version date (optional, see workflow)
+5. **Stamp CHANGELOG.md** with the version and date, pushed to the default
+   branch as one bot commit (see the caveat below — the tag itself does not
+   contain its own entry)
 
 You can monitor progress at:
 ```
@@ -107,6 +109,39 @@ matrix already declared out of scope.
   - Checksums for verification
   - Link to CHANGELOG.md
 - Creates GitHub Release with all binaries and notes
+
+### CHANGELOG stamping, and what it does *not* do
+
+The `changelog` job runs after the release is published. It stamps
+`## [vX.Y.Z](…) - YYYY-MM-DD` above `## Unreleased` on the **default branch**
+and pushes that one commit.
+
+**The tag itself therefore does not contain its own CHANGELOG entry.** Anyone
+reading `CHANGELOG.md` inside the released tarball, or at the tag, sees the
+changes listed under `## Unreleased`. That is inherent to stamping after the
+tag exists, not a bug to fix in the job — the only way to have the tag contain
+its own entry is to edit and commit `CHANGELOG.md` *before* tagging. If you
+want that, do it in step 1 and the job's idempotency guard will make the
+post-release run a no-op.
+
+The stamping logic lives in `scripts/stamp-changelog.py` rather than inline in
+the workflow, for two reasons worth keeping:
+
+- **It is testable.** `scripts/stamp_changelog_test.py` covers it, runs in
+  `make ci-test`, and is mutation-verified. A heredoc inside a YAML block
+  scalar cannot be tested at all, which is how its predecessor shipped three
+  defects at once.
+- **Nothing is interpolated into the script body.** The tag arrives as the
+  `VERSION` environment variable. GitHub expands `${{ }}` *textually* before
+  the shell starts, so a tag name pasted into a script is live code — and
+  `git check-ref-format` accepts `"`, backticks and `$()` in a tag name. The
+  script additionally refuses any tag that is not `vX.Y.Z`.
+
+The job fails loudly if the push is rejected (branch protection, say). It is a
+separate job from `release`, so its failure cannot be mistaken for a failed
+publish — and the previous `git push || true` is gone, because that swallowed
+the "not currently on a branch" fatal and reported success on every release
+while doing nothing at all.
 
 ## Verifying a release
 

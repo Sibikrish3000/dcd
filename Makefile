@@ -1,11 +1,12 @@
-.PHONY: help build test vet fmt clean release
+.PHONY: help build test test-scripts vet fmt clean release
 
 help:
 	@echo "dcd build system"
 	@echo ""
 	@echo "Available targets:"
 	@echo "  build         - Build dcd binary"
-	@echo "  test          - Run all tests"
+	@echo "  test          - Run all Go tests"
+	@echo "  test-scripts  - Run release-script tests"
 	@echo "  vet           - Run go vet"
 	@echo "  fmt           - Run gofmt"
 	@echo "  coverage      - Run tests with coverage"
@@ -16,6 +17,9 @@ help:
 
 build:
 	go build -o bin/dcd ./cmd/dcd
+
+test-scripts:
+	python3 scripts/stamp_changelog_test.py
 
 test:
 	go test ./... -count=1 -timeout=60s
@@ -45,5 +49,5 @@ clean:
 	rm -rf bin/ dist/ coverage.out coverage.html
 
 .PHONY: ci-test
-ci-test: fmt vet test
+ci-test: fmt vet test test-scripts
 	@echo "All CI checks passed!"

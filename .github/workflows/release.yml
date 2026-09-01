@@ -63,30 +63,53 @@ jobs:
       - name: Run tests
         run: go test ./... -count=1 -timeout=60s
 
+      # Every value reaches the shell as an environment variable, never as
+      # ${{ }} pasted into the script body. GitHub expands ${{ }} textually
+      # before the shell starts, and `git check-ref-format` accepts `"`,
+      # backticks and `$()` in a tag name -- so a pasted tag was live shell
+      # input. A shell variable is inert here: parameter expansion does not
+      # recurse into command substitution.
       - name: Build
         env:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: "0"
-        run: go build -ldflags="-s -w -X github.com/sibikrish3000/dcd/internal/cli.Version=${{ github.ref_name }}" -o dist/${{ matrix.binary }} ./cmd/dcd
+          VERSION: ${{ github.ref_name }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          go build \
+            -ldflags="-s -w -X github.com/sibikrish3000/dcd/internal/cli.Version=$VERSION" \
+            -o "dist/$BINARY" ./cmd/dcd
 
       - name: Create archive (Unix)
         if: matrix.os != 'windows'
+        env:
+          VERSION: ${{ github.ref_name }}
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          mkdir -p dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
-          cp dist/dcd dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}/
-          cp README.md LICENSE dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}/
-          tar czf dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+          dir="dcd-$VERSION-$OS-$ARCH"
+          mkdir -p "$dir"
+          cp dist/dcd "$dir"/
+          cp README.md LICENSE "$dir"/
+          tar czf "$dir.tar.gz" "$dir"
         shell: bash
 
+      # Windows archives are produced here too, on the Linux runner -- see the
+      # matrix comment for why Windows is cross-compiled rather than built on
+      # windows-latest.
       - name: Create archive (Windows)
         if: matrix.os == 'windows'
+        env:
+          VERSION: ${{ github.ref_name }}
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          dir=dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+          dir="dcd-$VERSION-$OS-$ARCH"
           mkdir -p "$dir"
           cp dist/dcd.exe "$dir"/
           cp README.md LICENSE "$dir"/
-          zip -r "$dir".zip "$dir"
+          zip -q -r "$dir.zip" "$dir"
         shell: bash
 
       - name: Upload Unix artifacts
@@ -122,60 +145,32 @@ jobs:
           mkdir -p release
           find artifacts -type f -exec mv {} release/ \;
 
-      - name: Generate release notes
-        id: notes
+      # Notes come from a reviewable template file plus checksums computed for
+      # real. The previous inline version had three defects, all from building
+      # markdown inside a quoted heredoc: the fences were written \`\`\` so the
+      # backslashes reached the page, `$(... sha256sum ...)` never executed so
+      # the Checksums section shipped that literal command text, and the body
+      # was handed to the release action through a $GITHUB_ENV heredoc whose
+      # delimiter was the literal string EOF.
+      - name: Build release notes
+        env:
+          VERSION: ${{ github.ref_name }}
         run: |
-          VERSION="${{ github.ref_name }}"
-          NOTES=$(cat <<'EOF'
-          ## What's New in ${{ github.ref_name }}
-
-          See [CHANGELOG.md](CHANGELOG.md) for full details.
-
-          ### Installation
-
-          Download a binary for your platform below, or build from source:
-
-          ```bash
-          go install github.com/sibikrish3000/dcd/cmd/dcd@${{ github.ref_name }}
-          ```
-
-          ### What is dcd?
-
-          dcd wraps `docker buildx build`, snapshots every build's cache-relevant inputs, and on the next build diffs against that snapshot to explain **why** a layer was not cached — with file-level evidence and root-cause vs. collateral attribution.
-
-          ### Features
-
-          - **dcd build**: wrap buildx, record snapshots, diagnose against baseline
-          - **dcd record/list/export/import**: offline history management
-          - **GitHub Actions composite action**: built-in CI/CD support with `actions/cache`
-          - **--fail-on-waste**: CI gate for excessive build times with safeguards
-          - **Multi-root Tier 2 diagnosis**: independent cache misses are separate roots
-          - **Evidence-driven**: every finding includes file-level evidence and confidence
-
-          ### Verification
-
-          Checksums for verifying downloaded binaries:
-
-          \`\`\`
-          $(cd release && sha256sum * || shasum -a 256 *)
-          \`\`\`
-
-          ### Supported Platforms
-
-          - Linux: amd64 (x64), arm64, 386 (x86, 32-bit)
-          - macOS: amd64 (Intel), arm64 (Apple Silicon)
-          - Windows: amd64 (x64), 386 (x86, 32-bit)
-          EOF
-          )
-          echo "RELEASE_NOTES<<EOF" >> $GITHUB_ENV
-          echo "$NOTES" >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
+          sed "s|__VERSION__|$VERSION|g" .github/release-notes-template.md > notes.md
+          {
+            printf '\n### Verification\n\nSHA-256 checksums of the files below:\n\n'
+            printf '```\n'
+            ( cd release && { sha256sum -- * 2>/dev/null || shasum -a 256 -- *; } )
+            printf '```\n'
+          } >> notes.md
+          echo "----- rendered release notes -----"
+          cat notes.md
 
       - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
           files: release/*
-          body: ${{ env.RELEASE_NOTES }}
+          body_path: notes.md
           draft: false
           prerelease: false
         env:
@@ -188,47 +183,43 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The default BRANCH, not the pushed tag. actions/checkout on a tag ref
+      # leaves a detached HEAD, and `git push` from there fatals with "You are
+      # not currently on a branch" -- which the previous `git push || true`
+      # swallowed, so this job reported success on every release while doing
+      # nothing at all. Verified by reproduction, not by reading.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
 
-      - name: Generate changelog entry
-        id: changelog
+      # Values reach the script through the environment, never through ${{ }}
+      # pasted into a script body. GitHub expands ${{ }} textually before the
+      # shell starts, so a tag name containing a double quote used to close a
+      # Python string literal and execute the remainder -- and
+      # `git check-ref-format` accepts `"`, `$()` and backticks in a tag name.
+      # The script additionally refuses anything that is not a vX.Y.Z tag.
+      - name: Stamp the released version into CHANGELOG.md
+        env:
+          VERSION: ${{ github.ref_name }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: DATE="$(date -u +%Y-%m-%d)" python3 scripts/stamp-changelog.py
+
+      # No `|| true` anywhere here. A real failure -- branch protection
+      # refusing the bot, say -- must be visible; this is a separate job from
+      # the release itself, so its failure cannot be mistaken for a failed
+      # publish. The one tolerated no-op is an already-stamped file, which is
+      # what a re-run of a release looks like.
+      - name: Commit and push
+        env:
+          VERSION: ${{ github.ref_name }}
         run: |
-          VERSION="${{ github.ref_name }}"
-          DATE=$(date -u +"%Y-%m-%d")
-
-          # Extract unreleased section and move to versioned section
-          python3 << 'PYTHON_SCRIPT'
-          import re
-          from datetime import datetime
-
-          with open("CHANGELOG.md", "r") as f:
-              content = f.read()
-
-          version = "${{ github.ref_name }}"
-          date = "$DATE"
-
-          # Find the Unreleased section
-          pattern = r"## Unreleased\n(.*?)(?=\n## |\Z)"
-          match = re.search(pattern, content, re.DOTALL)
-
-          if match:
-              unreleased_content = match.group(1)
-              # Replace Unreleased with version + date
-              new_content = content.replace(
-                  "## Unreleased",
-                  f"## [{version}]({version}) - {date}\n\n## Unreleased"
-              )
-
-              with open("CHANGELOG.md", "w") as f:
-                  f.write(new_content)
-          PYTHON_SCRIPT
-
-      - name: Commit changelog
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- CHANGELOG.md; then
+            echo "CHANGELOG.md is unchanged (already stamped) -- nothing to commit."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add CHANGELOG.md
-          git commit -m "chore: update CHANGELOG for ${{ github.ref_name }}" || true
-          git push || true
+          git commit -m "chore: stamp CHANGELOG for $VERSION"
+          git push

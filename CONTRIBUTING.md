@@ -51,7 +51,7 @@ go test -tags docker ./internal/buildctx -run Oracle
 
 ### Code style
 
-- Run `gofmt -w internal cmd` before committing.
+- Run `gofmt -w internal cmd/dcd` before committing.
 - No per-file license headers.
 - Tests are table-driven and fixture-driven where possible; mock as little as possible.
 - Comments should explain *why*, not *what* (code names say what; comments say why).

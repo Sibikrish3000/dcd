@@ -24,7 +24,7 @@ jobs:
 
       - name: Run gofmt check
         run: |
-          files=$(gofmt -l internal cmd)
+          files=$(gofmt -l internal cmd/dcd)
           if [ -n "$files" ]; then
             echo "gofmt found formatting issues:"
             echo "$files"

@@ -24,7 +24,7 @@ vet:
 	go vet ./...
 
 fmt:
-	gofmt -w internal cmd
+	gofmt -w internal cmd/dcd
 
 coverage:
 	go test ./... -count=1 -timeout=60s -coverprofile=coverage.out

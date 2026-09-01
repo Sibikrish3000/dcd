@@ -1,5 +1,8 @@
 # dcd
 
+[![Test](https://github.com/sibikrish3000/dcd/workflows/Test/badge.svg)](https://github.com/sibikrish3000/dcd/actions/workflows/test.yml)
+[![Release](https://github.com/sibikrish3000/dcd/workflows/Release/badge.svg)](https://github.com/sibikrish3000/dcd/releases)
+
 `dcd` wraps `docker buildx build`, remembers a snapshot of everything that
 affects your build's cache, and on the next build tells you **why** a layer
 didn't come from cache — with file-level evidence and a root-cause vs.
@@ -26,14 +29,25 @@ key actually was.
 
 ## Install
 
+### Binary (recommended)
+
+Download a prebuilt binary for your platform from [releases](https://github.com/sibikrish3000/dcd/releases):
+
+```bash
+# Linux/macOS: extract and add to PATH
+tar xzf dcd-v0.1.0-linux-amd64.tar.gz
+sudo mv dcd /usr/local/bin/
+
+# Windows: extract ZIP and add to PATH
+```
+
+Or build from source:
+
 ```bash
 go install github.com/sibikrish3000/dcd/cmd/dcd@latest
 ```
 
-(Once this repo has a public remote and a tagged release — it doesn't yet.
-Until then: `go build -o dcd ./cmd/dcd` from a clone.)
-
-Requires a BuildKit-backed `docker buildx` (the default on any reasonably
+**Requirements:** A BuildKit-backed `docker buildx` (the default on any reasonably
 current Docker install). `dcd` refuses to run rather than guess if it can't
 confirm the builder is genuine BuildKit — see [Honest scope](#honest-scope).
 

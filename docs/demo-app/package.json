@@ -1,0 +1,4 @@
+{
+  "name": "demo-app",
+  "scripts": { "build": "echo building app... > /app/build.log" }
+}

@@ -4,6 +4,7 @@
   "dirs": ["empty"],
   "symlinks": { "link": "package.json" },
   "modes": { "scripts/deploy.sh": "0755" },
+  "files": { ".git/HEAD": "ref: refs/heads/main\n" },
   "cases": [
     {
       "name": "full",

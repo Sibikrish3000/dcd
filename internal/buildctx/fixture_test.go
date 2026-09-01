@@ -41,16 +41,20 @@ import (
 
 // fixture is testdata/fixtures/<name>/fixture.json.
 //
-// Files live under files/. Three things git cannot represent are declared
-// instead of stored: empty directories, symlinks, and the exact mode of a
-// non-executable-bit file. Materializing from a manifest also means the
-// fixture is identical on a fresh clone with any umask.
+// Files live under files/. Four things git cannot represent are declared
+// instead of stored: empty directories, symlinks, the exact mode of a
+// non-executable-bit file, and any path with a ".git" component (git's own
+// nested-repository protection silently refuses to track those, no matter
+// what the content is — a golden ".git/HEAD" for the ignore-matcher tests has
+// to go through Files instead of files/). Materializing from a manifest also
+// means the fixture is identical on a fresh clone with any umask.
 type fixture struct {
 	Name     string            `json:"name"`
 	Comment  string            `json:"comment"`
 	Dirs     []string          `json:"dirs"`
 	Symlinks map[string]string `json:"symlinks"`
 	Modes    map[string]string `json:"modes"`
+	Files    map[string]string `json:"files"`
 	Cases    []fixtureCase     `json:"cases"`
 
 	dir string // testdata/fixtures/<name>
@@ -169,6 +173,15 @@ func (f fixture) materialize(t *testing.T) string {
 	for link, target := range f.Symlinks {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
 			t.Fatalf("materialize symlink %s: %v", link, err)
+		}
+	}
+	for p, content := range f.Files {
+		dst := filepath.Join(root, p)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatalf("materialize file %s: %v", p, err)
+		}
+		if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
+			t.Fatalf("materialize file %s: %v", p, err)
 		}
 	}
 	for p, mode := range f.Modes {

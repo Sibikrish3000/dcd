@@ -36,10 +36,10 @@ Thumbs.db
 *~
 
 # Local state & scratch
-.local/
-scratch/
-tmp/
-.demo/
+/.local/
+/scratch/
+/tmp/
+/.demo/
 
 # Project-specific private docs
 claude-chat.md

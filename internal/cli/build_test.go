@@ -466,6 +466,13 @@ func runBuild(t *testing.T, proc invoke.Process, runner invoke.Runner, store, ct
 
 func runBuildErr(t *testing.T, proc invoke.Process, runner invoke.Runner, store, ctx string, extra ...string) (string, error) {
 	t.Helper()
+	// detectCI reads these from the ambient environment, not from anything
+	// the test controls — on a real CI runner (GitHub Actions sets CI=true)
+	// they would otherwise leak in and make every test that doesn't call out
+	// a CI scenario non-deterministic depending on where it runs.
+	t.Setenv("CI", "")
+	t.Setenv("GITHUB_ACTIONS", "")
+	t.Setenv("GITLAB_CI", "")
 	root := newRoot(proc, runner)
 	var buf bytes.Buffer
 	root.SetOut(&buf)

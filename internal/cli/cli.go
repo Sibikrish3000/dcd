@@ -24,8 +24,9 @@ import (
 	"github.com/sibikrish3000/dcd/internal/snapshot"
 )
 
-// Version is the tool version written into snapshots.
-const Version = "0.2.0"
+// Version is the tool version, set via ldflags during release builds.
+// Default is "dev" for development builds; release builds set it to the tag.
+var Version = "dev"
 
 // Root builds the command tree, wired to the real process launcher and the
 // real `docker` on PATH.
@@ -44,7 +45,7 @@ func newRoot(proc invoke.Process, runner invoke.Runner) *cobra.Command {
 	}
 	root.PersistentFlags().String("store", "", "history store root (default ~/.local/state/dcd)")
 
-	root.AddCommand(recordCmd(), exportCmd(), importCmd(), listCmd(), buildCmd(proc, runner))
+	root.AddCommand(recordCmd(), exportCmd(), importCmd(), listCmd(), buildCmd(proc, runner), versionCmd())
 	return root
 }
 
@@ -772,4 +773,14 @@ func parseKeyValues(in []string) (map[string]string, error) {
 	next:
 	}
 	return out, nil
+}
+
+func versionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print version information",
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Printf("dcd %s\n", Version)
+		},
+	}
 }

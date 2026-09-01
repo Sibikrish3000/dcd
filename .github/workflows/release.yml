@@ -1,0 +1,212 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            runner: ubuntu-latest
+            binary: dcd
+          - os: linux
+            arch: arm64
+            runner: ubuntu-latest
+            binary: dcd
+          - os: darwin
+            arch: amd64
+            runner: macos-13
+            binary: dcd
+          - os: darwin
+            arch: arm64
+            runner: macos-latest
+            binary: dcd
+          - os: windows
+            arch: amd64
+            runner: windows-latest
+            binary: dcd.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Run tests
+        run: go test ./... -count=1 -timeout=60s
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: go build -ldflags="-s -w -X github.com/sibikrish3000/dcd/cmd/dcd.Version=${{ github.ref_name }}" -o dist/${{ matrix.binary }} ./cmd/dcd
+
+      - name: Create archive (Unix)
+        if: matrix.os != 'windows'
+        run: |
+          mkdir -p dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+          cp dist/dcd dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}/
+          cp README.md LICENSE dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}/
+          tar czf dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+        shell: bash
+
+      - name: Create archive (Windows)
+        if: matrix.os == 'windows'
+        run: |
+          mkdir dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+          copy dist\dcd.exe dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}\
+          copy README.md dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}\
+          copy LICENSE dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}\
+          powershell -Command "Compress-Archive -Path 'dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}' -DestinationPath 'dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.zip'"
+
+      - name: Upload Unix artifacts
+        if: matrix.os != 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+          path: dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+
+      - name: Upload Windows artifacts
+        if: matrix.os == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+          path: dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.zip
+
+  release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten artifacts
+        run: |
+          mkdir -p release
+          find artifacts -type f -exec mv {} release/ \;
+
+      - name: Generate release notes
+        id: notes
+        run: |
+          VERSION="${{ github.ref_name }}"
+          NOTES=$(cat <<'EOF'
+          ## What's New in ${{ github.ref_name }}
+
+          See [CHANGELOG.md](CHANGELOG.md) for full details.
+
+          ### Installation
+
+          Download a binary for your platform below, or build from source:
+
+          ```bash
+          go install github.com/sibikrish3000/dcd/cmd/dcd@${{ github.ref_name }}
+          ```
+
+          ### What is dcd?
+
+          dcd wraps `docker buildx build`, snapshots every build's cache-relevant inputs, and on the next build diffs against that snapshot to explain **why** a layer was not cached — with file-level evidence and root-cause vs. collateral attribution.
+
+          ### Features
+
+          - **dcd build**: wrap buildx, record snapshots, diagnose against baseline
+          - **dcd record/list/export/import**: offline history management
+          - **GitHub Actions composite action**: built-in CI/CD support with `actions/cache`
+          - **--fail-on-waste**: CI gate for excessive build times with safeguards
+          - **Multi-root Tier 2 diagnosis**: independent cache misses are separate roots
+          - **Evidence-driven**: every finding includes file-level evidence and confidence
+
+          ### Verification
+
+          Checksums for verifying downloaded binaries:
+
+          \`\`\`
+          $(cd release && sha256sum * || shasum -a 256 *)
+          \`\`\`
+
+          ### Supported Platforms
+
+          - Linux: amd64, arm64
+          - macOS: amd64 (Intel), arm64 (Apple Silicon)
+          - Windows: amd64
+          EOF
+          )
+          echo "RELEASE_NOTES<<EOF" >> $GITHUB_ENV
+          echo "$NOTES" >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: release/*
+          body: ${{ env.RELEASE_NOTES }}
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  changelog:
+    name: Update CHANGELOG
+    runs-on: ubuntu-latest
+    needs: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate changelog entry
+        id: changelog
+        run: |
+          VERSION="${{ github.ref_name }}"
+          DATE=$(date -u +"%Y-%m-%d")
+
+          # Extract unreleased section and move to versioned section
+          python3 << 'PYTHON_SCRIPT'
+          import re
+          from datetime import datetime
+
+          with open("CHANGELOG.md", "r") as f:
+              content = f.read()
+
+          version = "${{ github.ref_name }}"
+          date = "$DATE"
+
+          # Find the Unreleased section
+          pattern = r"## Unreleased\n(.*?)(?=\n## |\Z)"
+          match = re.search(pattern, content, re.DOTALL)
+
+          if match:
+              unreleased_content = match.group(1)
+              # Replace Unreleased with version + date
+              new_content = content.replace(
+                  "## Unreleased",
+                  f"## [{version}]({version}) - {date}\n\n## Unreleased"
+              )
+
+              with open("CHANGELOG.md", "w") as f:
+                  f.write(new_content)
+          PYTHON_SCRIPT
+
+      - name: Commit changelog
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "chore: update CHANGELOG for ${{ github.ref_name }}" || true
+          git push || true

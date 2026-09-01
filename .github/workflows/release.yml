@@ -10,6 +10,13 @@ jobs:
     name: Build ${{ matrix.os }}-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     strategy:
+      # Report every broken target in one run. With the default fail-fast the
+      # first failure cancels the rest, which is how the v0.1.0 attempt showed
+      # two failures when only one was real (windows-amd64 failed; darwin-amd64
+      # was cancelled) and left four targets unreported. A partial release is
+      # not a risk here: the release job is gated on `needs: build`, so any
+      # build failure skips publication entirely.
+      fail-fast: false
       matrix:
         # Cross-compilation, not native execution, is the rule here. Go with
         # CGO_ENABLED=0 emits a genuine binary for any listed target from any

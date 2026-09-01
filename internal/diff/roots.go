@@ -125,6 +125,18 @@ type rootSet struct {
 // house rule is that a missing or unusable baseline is never an error; the same
 // applies to a baseline that is merely strange.
 func findRoots(base, cur *snapshot.Snapshot) rootSet {
+	return findRootsExcluding(base, cur, nil)
+}
+
+// findRootsExcluding is findRoots restricted to the stages an earlier tier has
+// not already claimed.
+//
+// A skipped stage is left out of Stages entirely, so it contributes no roots
+// and no collateral attribution — but it is still visible to waste
+// attribution as a *downstream* stage, because a stage that rebuilt because of
+// a Tier 1 base move genuinely did rebuild, and a Tier 2 root feeding it still
+// costs whatever that stage spends.
+func findRootsExcluding(base, cur *snapshot.Snapshot, skip map[string]bool) rootSet {
 	out := rootSet{}
 	if base == nil || cur == nil {
 		return out
@@ -142,6 +154,9 @@ func findRoots(base, cur *snapshot.Snapshot) rootSet {
 	for i := range cur.Stages {
 		curStage := &cur.Stages[i]
 		id := stageIdentity(curStage)
+		if skip[id] {
+			continue
+		}
 
 		sd := stageDiff{Stage: id, Index: curStage.Index}
 		baseStage, ok := baseStages[id]
@@ -240,15 +255,43 @@ func tally(missed map[int]int64) ([]int, int64) {
 // than a guess: a degraded record has no timings, and a step that never ran
 // wasted no time.
 func collectMissed(into map[int]int64, s snapshot.Step) {
-	switch s.Observation {
-	case snapshot.ObservedRan, snapshot.ObservedDeduplicated:
-	default:
-		return
-	}
-	if s.ObservedCached {
+	if !missedCacheableWork(s) {
 		return
 	}
 	into[s.N] = s.DurationMS
+}
+
+// missedCacheableWork reports a step that both rebuilt and could meaningfully
+// have been restored instead. It is the single definition of "waste" — every
+// tier's impact figure, Build.WastedMS and Tier 3's whole premise read it —
+// because a second definition anywhere would drift from this one.
+//
+// A FROM is excluded, and that exclusion is the load-bearing part. BuildKit's
+// FROM vertex is image resolution and pull, not a restorable layer step, and it
+// reports cached=false routinely: internal/invoke/testdata/single-cached.rawjson
+// has cached=true on the RUN and false on the FROM, from a real build. Counting
+// it would make every build in existence report wasted time — Tier 0's gate
+// would open on every run, Build.WastedMS would never be zero so
+// --fail-on-waste would fire forever, and Tier 3 would emit unexplained_miss
+// for the FROM on every unchanged rebuild. That is the same failure as hashing
+// mtime into a fileset: a signal that is always on carries no information and
+// spends the credibility of the signals that mean something.
+//
+// The cost is that Tier 1 slightly under-reports a base move, since the re-pull
+// it causes is real time this will not count. That is deliberate. The
+// alternative — counting FROM time for Tier 1 but not for the build total —
+// would break the invariant --fail-on-waste depends on, that a root's step set
+// is always a subset of the build's missed steps; a root could then charge more
+// than the build reports wasting, and the gate would pass while the report
+// showed a bigger number. One rule everywhere is worth a few seconds of
+// precision on one tier.
+func missedCacheableWork(s snapshot.Step) bool {
+	switch s.Observation {
+	case snapshot.ObservedRan, snapshot.ObservedDeduplicated:
+	default:
+		return false
+	}
+	return !s.ObservedCached && s.Instr != "FROM"
 }
 
 // reverseEdges maps a producing stage to the stages that consume it.

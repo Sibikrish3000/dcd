@@ -1,0 +1,23 @@
+[1mdcd[0m  runtime  linux/arm64  ·  94.2s ([1;31m78.1s[0m wasted)
+
+  [31m✗[0m Cache broke at step 4 of 9 steps — 5 later steps rebuilt as a result.
+
+  [1mbuilder[0m
+     1  FROM node:20                          [2mCACHED[0m
+     2  WORKDIR /app                          [2mCACHED[0m
+     3  COPY package*.json ./                 [2mCACHED[0m
+     4  RUN npm ci                            [1;31mMISS  [0m   41.3s[1;31m   ← root cause[0m
+     5  COPY . .                              [2mmiss  [0m   400ms
+     6  RUN npm run build                     [2mmiss  [0m   28.9s
+  [1mruntime[0m
+     7  FROM node:20-alpine                   [2mCACHED[0m
+     8  COPY --from=builder /app/dist ./dist  [2mmiss  [0m   200ms
+     9  RUN npm ci --omit=dev                 [2mmiss  [0m    7.3s
+
+  [1mWhy step 4 changed[0m
+    instruction text is identical
+    build arg [1mNPM_FLAGS[0m changed:  (unset)  →  --legacy-peer-deps
+
+    An ARG participates in the cache key of every step after it is declared.
+
+  [2mCompared against build 3 hours ago (01JQBASELINE0001)[0m

@@ -138,6 +138,12 @@ type Evidence struct {
 	Files   []FileChange `json:"files,omitempty"`
 	Changed int          `json:"changed,omitempty"`
 	Total   int          `json:"total,omitempty"`
+	// BuildOutputChanged is how many of Changed are build artifacts. It is a
+	// field rather than something a renderer sums, because "308 of these are
+	// build artifacts that don't belong in the image" is the sentence that
+	// makes the highest-value finding land, and classifying a path as build
+	// output needs the ecosystem detector — which is diagnosis, not formatting.
+	BuildOutputChanged int `json:"build_output_changed,omitempty"`
 
 	// kind=cache_config
 	CacheFrom []snapshot.CacheRef `json:"cache_from,omitempty"`

@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "tool_version": "0.2.0",
+  "build": {
+    "id": "series-base",
+    "run": "01JQBASE0002",
+    "target": "",
+    "platform": "linux/arm64",
+    "duration_ms": 71000,
+    "wasted_ms": 64000,
+    "baseline_run": "01JQBASE0001",
+    "baseline_age_s": 259200
+  },
+  "verdict": {
+    "code": "cache_invalidated",
+    "tier": 1,
+    "confidence": "certain",
+    "summary": "Cache broke at step 1 of 6 steps — 4 later steps rebuilt as a result.",
+    "root_cause": "f_01",
+    "roots": 1
+  },
+  "findings": [
+    {
+      "id": "f_01",
+      "rule": "base_image_moved",
+      "tier": 1,
+      "severity": "warning",
+      "confidence": "certain",
+      "title": "base image node:20 moved upstream",
+      "detail": "node:20 was republished upstream: the tag is unchanged but it now resolves to a different image. Stage builder rebuilds from its FROM onward, and nothing in your Dockerfile caused it. This is the expected cost of tracking a mutable tag; pinning by digest trades it against picking up security updates automatically.",
+      "location": {
+        "file": "Dockerfile",
+        "line": 1,
+        "end_line": 1,
+        "stage": "builder",
+        "step": 1
+      },
+      "evidence": {
+        "kind": "base_digest",
+        "key": "node:20",
+        "before": "sha256:c7e9f4a2b1d3",
+        "after": "sha256:91b3de085faa"
+      },
+      "impact": {
+        "steps": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "wasted_ms": 64000
+      },
+      "fix": null
+    }
+  ],
+  "steps": [
+    {
+      "n": 1,
+      "stage": "builder",
+      "instruction": "FROM",
+      "text": "FROM node:20",
+      "line": 1,
+      "status": "miss",
+      "cause": "root",
+      "duration_ms": 6000
+    },
+    {
+      "n": 2,
+      "stage": "builder",
+      "instruction": "WORKDIR",
+      "text": "WORKDIR /app",
+      "line": 2,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 100
+    },
+    {
+      "n": 3,
+      "stage": "builder",
+      "instruction": "COPY",
+      "text": "COPY package*.json ./",
+      "line": 3,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 200
+    },
+    {
+      "n": 4,
+      "stage": "builder",
+      "instruction": "RUN",
+      "text": "RUN npm ci",
+      "line": 4,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 41000
+    },
+    {
+      "n": 5,
+      "stage": "builder",
+      "instruction": "RUN",
+      "text": "RUN npm run build",
+      "line": 5,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 22700
+    },
+    {
+      "n": 6,
+      "stage": "builder",
+      "instruction": "CMD",
+      "text": "CMD [\"node\",\"dist/main.js\"]",
+      "line": 6,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    }
+  ],
+  "env": {
+    "buildx_version": "",
+    "driver": "",
+    "cache_from": null,
+    "cache_to": null,
+    "bases": [
+      {
+        "stage": "builder",
+        "ref": "node:20",
+        "digest": "sha256:91b3de085faa",
+        "digest_changed": true
+      }
+    ]
+  }
+}

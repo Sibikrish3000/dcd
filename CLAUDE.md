@@ -66,6 +66,14 @@ snapshot → nothing internal                         (leaf; keep it that way)
 
 `snapshot` is the data spine — types, hashes, store — and it is a **leaf** so that `diff`, `rules` and `report` can depend on it cheaply. Assembly is a separate responsibility with a much wider footprint, so it lives in `record`: `record.New(Options)` takes a parsed Dockerfile plus a walked context and returns a `*snapshot.Snapshot`, and `cmd/dcd` hands that to the store. Putting `BuildStages` in `snapshot` would drag the BuildKit AST behind every import of a plain struct. `go list -deps ./internal/snapshot | grep dcd` must print only `snapshot` itself.
 
+### Renderers format; they do not diagnose. Every number in every output comes from `model.Report`
+
+The terminal, `--json` and GitHub Actions outputs must all be pure functions of one `model.Report`. A renderer may group, sort, colour, truncate and phrase. It may **not** sum a duration, decide what is collateral, pick a representative root, count what fraction of a fileset is build output, or classify anything — those are diagnosis, and a renderer that does them is a second diagnosis engine that will disagree with the first. The `--json` consumer is the one who notices, because their number is the one nobody eyeballed.
+
+The practical consequence, and the reason this is settled *before* the renderers: anything the spec's layouts print has to exist as a field. That is why `diff` computes the step-count and collateral-count phrasing into `Verdict.Summary`, and why `model.Evidence` carries `Changed`, `Total` and `BuildOutputChanged` plus per-entry `Count`/`BuildOutput` rollups rather than leaving the renderer to work them out from a path list.
+
+Guarded two ways. Mechanically, `go list -deps ./internal/report | grep dcd` prints only `report`, `model` and `snapshot` — with no access to `dockerfile`, `rules`, `buildctx` or `invoke`, a renderer has nothing to diagnose *with*. Behaviourally, `TestRenderersTrustTheReportRatherThanRecomputing` renders a deliberately self-inconsistent Report (a `WastedMS` that does not match the steps, a `Cause` that contradicts position) and asserts every renderer prints the stated value. A renderer that recomputed would print the consistent answer and fail.
+
 `report` and `diff` must never import `invoke` or `buildctx`. The diff engine takes two `snapshot.Snapshot` values and returns `[]model.Finding` — it does no I/O, invokes no Docker, formats nothing. That is what makes it testable from hand-written fixtures, which is the project's main defense against complexity.
 
 Two deviations from the layout in `IMPLEMENTATION.md`, both deliberate:
@@ -110,11 +118,100 @@ When a field genuinely cannot be oriented that way, bump `SchemaVersion` instead
 
 ### Diagnosis tiers run in strict order, stopping at first hit — but the stop is stage-scoped, not global
 
-Tier 0 (was caching possible at all: `mode=min`, missing `--cache-from`, platform mismatch, GHA eviction) gates everything. Then Tier 1 base image moved, Tier 2 chain divergence, Tier 3 chain identical but observed miss, Tier 4 static rules. **The ordering is the product** — checking Dockerfile instructions before checking `mode=min` confidently misdiagnoses the most common CI case.
+Tier 0 (was caching possible at all: `--no-cache`, an incomparable baseline, platform mismatch, missing `--cache-from` in CI, `mode=min`, remote-cache eviction) gates everything. Then Tier 1 base image moved, Tier 2 chain divergence, Tier 3 chain identical but observed miss, Tier 4 static rules. **The ordering is the product** — checking Dockerfile instructions before checking `mode=min` confidently misdiagnoses the most common CI case.
 
-**"Stop at first hit" applies per stage, not to the whole build.** Tier 1 claims the stages whose base digest moved (plus their transitive downstream) and Tier 2 runs on the remainder — rather than a single Tier 1 hit anywhere suppressing Tier 2 everywhere. A base move in one trivial stage must not hide a real root in an unrelated one. The tiers still stop in order *within* a stage.
+**The order is data, not control flow.** `internal/diff`'s `tiers` is a `[]tierDef` walked by index, and that is deliberate rather than stylistic: a flat function that happens to be in the right order today is one well-meaning refactor away from being in the wrong order, and the failure is silent — nobody gets an error, they get a misdiagnosis that reads like an answer. `TestTierOrderIsTheProduct` asserts the registration order explicitly, so a reordering breaks a test instead of breaking users. `TestCacheConfigBeatsAChangedInstruction` is the behavioural half: a build with *both* `mode=min` and an edited `RUN` must report the export, not the instruction.
+
+The same rule applies *inside* Tier 0, where the checks are also ordered and also load-bearing — `TestModeMinIsDiagnosedBeforeEviction` pins the one that matters most. An export that never wrote intermediate layers has nothing to have been evicted, so diagnosing eviction ahead of `mode=min` blames someone else's retention policy for a one-flag bug. (That gap was found by a mutation surviving, not by inspection.)
+
+**"Stop at first hit" comes in two forms, and `tierResult` carries both.** `Claimed` is the stage-scoped form: Tier 1 claims the stages whose base digest moved plus their transitive downstream, Tier 2 runs on the remainder, Tier 3 on what neither claimed. A base move in one trivial stage must not hide a real root in an unrelated one. `Halt` is the global form and **only Tier 0 uses it**: when caching was impossible, every stage missed for the same reason and per-stage attribution would dress one environment problem up as N code problems.
 
 Never invent a Dockerfile reason for a miss the model cannot explain: emit `unexplained_miss` and dump evidence. Every finding carries structured evidence (file, field, before/after) and a `confidence` of `certain | likely | advisory`; `advisory` must never fail CI.
+
+### Tier 0 reads `snapshot.Env` and nothing else, which is why `cli` has to populate it
+
+`evalTier0` is a pure function of the recorded environment: `NoCache`, `Platform`, `CacheFrom`, `CacheTo`, `CI`. That boundary is what makes it table-testable from literals, and it means a snapshot with those fields empty simply *cannot* be diagnosed for the most common CI cause there is. `cli.recordFromResult` fills them from `recordEnv`; every zero value is the benign "unknown" case, which is also what a record written before they existed decodes to (`CI: ""` reads as not-CI, so the `--cache-from` rule stays silent rather than firing on every old record).
+
+Two details in that wiring:
+
+- **Cache flags are peeked at, not extracted.** `invoke.PeekFlagValues` collects `--cache-from`/`--cache-to` from the `--` passthrough *without removing them*, because they are repeatable (so `ExtractFlag` would silently drop all but the first) and because buildx must still receive them verbatim. Without this, `-- --cache-from type=gha` would produce "no `--cache-from` in CI" against a build that had one.
+- **The `--cache-from`-missing rule is CI-gated.** A developer's machine has a warm local BuildKit cache and needs no `--cache-from`; telling them otherwise is a confident false accusation. `detectCI` is the gate.
+
+**Tier 0 fires only when something actually missed** — except for the two checks that invalidate the *comparison* rather than explain a miss (platform mismatch and the provenance gap), which halt regardless. `mode=min` on a build that hit its cache in full is not that build's problem: locally, BuildKit's own cache serves intermediate steps whatever the export writes, so a misconfiguration finding there is a lecture about a thing that did not happen.
+
+**The provenance gap has to halt, and has to halt before the miss gate.** A `dcd record` baseline (no resolved digests) against a `dcd build` current makes every chain differ for reasons unrelated to the Dockerfile. Without the halt, Tier 2 claims every stage as collateral-of-nothing, emits no roots, and the verdict falls through to `fully_cached` **on a build that rebuilt from scratch** — the most confidently wrong output dcd could produce. `TestProvenanceGapDoesNotBecomeAFullyCachedVerdict` guards it.
+
+`exportsIntermediateLayers` and `cacheWritesAreRestorable` live in `internal/diff`, not `internal/invoke`, and moved there in M5. `invoke` parses the flags dcd passes; `diff` decides what those values mean. `diff` may not import `invoke`, and keeping a copy of the predicate on both sides of that line is how two sources for one fact start to drift.
+
+### A `FROM` vertex reporting `cached=false` is the normal steady state, and must never count as waste
+
+`missedCacheableWork` in `roots.go` is the **single** definition of waste — `Build.WastedMS`, every tier's `Impact`, Tier 0's "did anything miss" gate and Tier 3's entire premise all read it — and it excludes every `FROM`.
+
+BuildKit's FROM vertex is image resolution and pull, not a restorable layer step, and it genuinely reports `cached=false` on ordinary rebuilds. Both real captured fixtures show this directly: `single-cached.rawjson` has `cached=true` on the RUN and `false` on the FROM; `multistage.rawjson` has `cached=true` on its FROM. Either is normal.
+
+Counting it produced three simultaneous permanent false positives, all found by running the real binary and none visible by reading the code: Tier 0's gate opened on *every* build so a `mode=min --cache-to` was reported on builds whose real steps all hit; `Build.WastedMS` was never zero so `--fail-on-waste` would fire forever; and Tier 3 emitted `unexplained_miss` for the FROM on every unchanged rebuild. Same shape as hashing mtime into a fileset — a signal that is always on carries no information and spends the credibility of the ones that mean something.
+
+The accepted cost: Tier 1 under-reports a base move by the re-pull it caused. **Do not "fix" that by counting FROM time for Tier 1 only.** `--fail-on-waste` depends on a root's step set being a subset of the build's missed steps; a root could then charge more than the build reports wasting, and the gate would pass while the report showed a bigger number. One rule everywhere beats a few seconds of precision on one tier. `TestAFromVertexReportingUncachedIsNotWaste` and the comment on `TestSharedBaseMoveClaimsEveryStageOnThatRef`'s 28000 both pin this.
+
+A FROM's *observed* status is still reported honestly in the step table — it just carries no `cause`, because dcd is not claiming anyone wasted that time. The one exception is a FROM that Tier 1 marked as a root, where a moved digest is positive evidence for exactly that attribution.
+
+### Path resolution: everything joins onto the context root, and `cwd ≠ context` is a tested dimension
+
+`-f` used to be forwarded relative. The docker CLI resolves it against its own working directory while `record` and `buildctx` join the Dockerfile onto the context root, so the two disagreed for every invocation whose cwd is not the context — which `dcd build /path/to/repo` from anywhere else always is. `invoke.dockerfileArg` now joins it (leaving absolute paths, `-`, and remote contexts alone).
+
+**The error was not the dangerous part.** If an unrelated `Dockerfile` happens to sit in the working directory, buildx builds *that* one while dcd snapshots and diagnoses the other — a confident report about a file the build never read, with nothing anywhere saying so. That is the single failure mode dcd exists to prevent, arrived at from the inside.
+
+Every unit test had passed, and the reason is structural rather than an oversight: they all built the context and ran from the same place, so *what a path is resolved against* was an entirely untested dimension, not an under-tested one. The fix is a test that varies it. `internal/cli/paths_test.go` runs with cwd, context and store root all distinct and the cwd booby-trapped with decoys — a 4-instruction `Dockerfile`, a `.dockerignore` excluding a file the context keeps, a `package.json` with a `workspaces` key, a `turbo.json`. `buildctx`'s `TestTheWalkReadsOnlyTheContextRootNotTheWorkingDirectory` does the same one layer down, where workspace detection lives (it is not persisted, so `cli` cannot reach it). Six mutations cover the class: N/N2 (`-f`), O/O2 (ignore file), P (workspace markers), Q (context not absolutized), R (the snapshot's own Dockerfile read).
+
+The audit of every path both dcd and buildx touch, so the next addition can be checked against it:
+
+| file | dcd resolves against | buildx resolves against |
+|---|---|---|
+| context argument | `filepath.Abs` in `cli.series`, before `buildctx.Walk` **and** `invoke.Build` | the absolute value dcd passes |
+| Dockerfile | `Join(context, dockerfile)` | same, via `invoke.dockerfileArg` |
+| `.dockerignore`, `<dockerfile>.dockerignore` | `Join(context, …)` in `buildctx.loadIgnore` | the context root |
+| `.containerignore` | `Join(context, …)` in `ContainerignoreHint` | (Podman) the context root |
+| workspace markers | `Join(context, …)` in `detectWorkspace` | n/a, dcd-only |
+| `--metadata-file` (dcd's) | an absolute temp path it owns | same |
+| `--metadata-file` (user's) | the shared cwd | the shared cwd |
+| relative paths inside `--` passthrough | **never resolved** — recorded verbatim | the shared cwd |
+
+Two invariants in that table are implicit and easy to break:
+
+- **`invoke` must not set `cmd.Dir`.** A user-supplied relative `--metadata-file` works only because buildx writes it and dcd reads it against the *same* working directory. Setting `cmd.Dir` to the context — a reasonable-looking change — would make buildx write into the context while dcd reads from the cwd, finding nothing: every base digest goes missing, Tier 1 goes quiet and Tier 0's provenance gap fires, with no error anywhere. `TestARelativeMetadataFileRoundTrips` pins it.
+- **dcd must not start resolving passthrough paths.** `--cache-to type=local,dest=./cache` has exactly one correct interpretation (buildx's cwd) precisely because dcd records the string and never touches it. `TestPassthroughPathsAreNotRewritten` pins that too.
+
+The context argument being absolutized in `cli.series` before *both* consumers is why `-f` was the only live bug of this class — everything else was already joined onto an absolute root.
+
+### Tier 1 attributes a moved base to the *ref*, never to the stage whose vertex happened to be emitted
+
+When two stages share a base image, BuildKit emits exactly one FROM vertex and reuses it as an input to the second stage's dependent step — the second stage's own FROM never appears under its own name (`internal/invoke/testdata/multistage.rawjson`; grep for `"runtime 1/3"` and there is nothing there). So attribution cannot follow observation. `evalTier1` groups `Bases` by `Ref`, emits **one finding per distinct ref naming every stage on it**, and claims all of them plus their transitive downstream.
+
+Get this wrong and a `node:20` bump reports as busting `builder` while `runtime` shows up as unexplained collateral — and Tier 3 then fires spuriously on a stage Tier 1 had already fully explained. `TestSharedBaseMoveClaimsEveryStageOnThatRef` pins it. Same grouping as `mutable_base_tag`, for a related reason.
+
+Three bases a digest comparison must skip, all in `comparableImageBase`: a stage rooted at another stage (`Base.Ref` is a stage name, not an image), a ref already pinned by digest (it cannot move), and a side with no resolved digest at all (that is the provenance gap, reported once for the whole record rather than once per image).
+
+`Bases` is paired with `Stages` **by position**, not by `Base.Stage` — that field holds `Stage.Name`, which is empty for every unnamed stage and would collapse all of them into one entry. `basesByStage` verifies the pairing rather than assuming it, and disagreement becomes an anomaly.
+
+### Tier 3, and the two backstops that keep `fully_cached` honest
+
+Tier 3 runs only on unclaimed stages and only when per-step observation exists — "identical, yet not cached" is a claim about two things, and a degraded record has only one of them. It splits its steps into two populations that must never share a finding: `unexplained_miss` (chain identical, missed anyway — a disagreement about a cache key) and `step_model_divergence` (`ObservedMissing`: a disagreement about the shape of the graph, and dcd's only signal that its own step accounting has drifted from BuildKit's DAG). Folding the second into the first would bury it forever.
+
+`unexplained_divergence` (emitted by Tier 2) is the other backstop: a stage whose `ChainFinal` moved with no local cause *and* no upstream producer to attribute it to. Every known cause of that is caught earlier, so reaching it means dcd's model has a hole — and without the finding the stage is claimed as collateral, contributes no root, and the verdict again falls through to `fully_cached` on a build that rebuilt.
+
+### The verdict is derived from what the tiers concluded, never from a second look at the snapshots
+
+`pass.verdict()` reads `haltedAt`/`haltCode` and the finding list. It does not re-inspect the snapshots to decide whether the cache hit — that would be two sources for one fact.
+
+- `Verdict.Roots` counts independent root causes; a Tier 0 halt is one root (the environment), Tier 3 is zero (dcd found no root, which is the point).
+- **A degraded run must not claim a confirmed cache hit.** Chains are complete (computed statically) but nothing was observed, so `Confidence` drops to `Likely` *and* the summary says so out loud — a reader sees the sentence long before they see the field. The `VerdictCode` set is closed and has no word for "probably", so `Confidence` plus prose is the honest encoding rather than a new code. `WastedMS` stays 0: a record with no timings must not manufacture one.
+- `rules.ShouldShow` now takes the real verdict.
+
+### `rules.ShouldShow` takes the verdict; the `FullyCached` proxy is deleted, not kept as a fallback
+
+`ShowInput` used to carry `HasBaseline` and `FullyCached`, two proxies standing in for a verdict that did not exist. Both are gone: `VerdictNoBaseline` says what `HasBaseline` said, and the diff engine's verdict says what `FullyCached` approximated — with real evidence, and able to tell "the cache hit" apart from "nothing was observed" and "the cache was misconfigured". Keeping either alongside the verdict would be two sources for one fact.
+
+The function collapsed to `Forced || Verdict != VerdictFullyCached`. That is the point of the replacement, not evidence the gate was unnecessary: a fully cached build printing three style suggestions is still a lecture nobody asked for, and it is still what blows the annotation budget in CI.
 
 `rules` is the only place built for extension — rules self-register via `init()` and `All()` sorts by name so goldens do not depend on map order. Elsewhere prefer a plain switch.
 
@@ -125,6 +222,16 @@ Never invent a Dockerfile reason for a miss the model cannot explain: emit `unex
 Fixtures live in `testdata/fixtures/<name>/` as `files/` plus a `fixture.json` manifest declaring the three things git cannot store: empty directories, symlinks, and exact modes. They are materialized into a temp dir per test, so they are identical on a fresh clone under any umask.
 
 Everything else is fixture-driven with no Docker: the diff engine gets table-driven tests over hand-written snapshot pairs, and renderers get golden files. When a new gate passes on the first run, mutate the implementation to confirm the test actually fails before trusting it.
+
+### A surviving mutation has three explanations, and "coverage gap" is only one of them
+
+Mutation testing needs its own validation step, because a mutation result is evidence about the tests *only if the mutant is a real, compiling behavioural change*. Three failure modes have now bitten in this project, each producing a confident wrong reading:
+
+- **The mutant is a no-op.** Mutation J survived twice. Both times the finding was that it was not a mutation: a `return` placed inside the inner loop escaped both loops, turning an intended per-stage rule into a global one that computes the same answer as the original on every fixture. A no-op reads as "well covered" or "coverage gap" depending on which way it happens to fall, and both readings are wrong — the honest conclusion is "this told me nothing".
+- **The mutant does not compile.** Mutation G reported CAUGHT for three consecutive runs while never building at all (deleting a block left a variable declared and unused). A harness that greps output for `FAIL` cannot tell a build failure from a caught mutation, so the property it was supposed to verify — that Tier 3 skips stages an earlier tier claimed — was unverified the whole time while the scoreboard said otherwise. **This is the same error the harness exists to catch, wearing a different costume.**
+- **The canary is mis-named.** The mutation is real and something fails, but not the test the mutation was written to exercise — which means the intended property still is not pinned.
+
+So the harness gates in this order: build and vet first (`BUILDFAIL` is not evidence), then the declared canary (`CAUGHT`), then the whole package (`MISTARGETED`), and only then `AMBIGUOUS` — which explicitly refuses to conclude either way and demands proof that the mutant differs from the original on *some* input before anyone files a coverage gap. The generalisation worth keeping: **before drawing any conclusion from a mutation's outcome, verify the mutation.** An unfalsifiable experiment that returns a clean-looking result is worse than no experiment.
 
 ## Store and chain facts worth knowing before touching M3
 
@@ -179,7 +286,7 @@ M2 ships four commands, none of which contact a daemon: `dcd record [context]` w
 
 M1-M4 are complete. M3: `dcd build [context]` invokes `docker buildx build` for real, streams its output live, records a snapshot, and exits with buildx's own code. Verified end to end against the real podman-backed `dcd-oracle` builder, not just fakes.
 
-`internal/invoke` has: rawjson parsing (`ParseProgress`) folding deltas into `Vertex` by digest; `--metadata-file` parsing (`ReadMetadata`/`Images`/`MatchImage`) for resolved base digests, which is Tier 1's only input; cache-flag parsing (`ParseCacheRefs`, `ExportsIntermediateLayers`) for Tier 0's most-triggered rule; step↔vertex matching (`Match`) that fills in `snapshot.Step.Observation`/`ObservedCached`/`DurationMS`; the Tier 0 engine gate (`CheckEngine`, `ProgressLooksLikeBuildKit`); and `Build`, the actual invocation (`Process`/`ProcessHandle`, live stdout/stderr streaming, exact exit-code propagation). `record.NewRun` replaced the nanosecond counter with a monotonic ULID. `cli.buildCmd` wires all of it together with `record.New`.
+`internal/invoke` has: rawjson parsing (`ParseProgress`) folding deltas into `Vertex` by digest; `--metadata-file` parsing (`ReadMetadata`/`Images`/`MatchImage`) for resolved base digests, which is Tier 1's only input; cache-flag parsing (`ParseCacheRefs`, plus `PeekFlagValues` for the repeatable flags dcd records but must forward untouched) feeding Tier 0's most-triggered rule, whose predicate lives in `diff`; step↔vertex matching (`Match`) that fills in `snapshot.Step.Observation`/`ObservedCached`/`DurationMS`; the Tier 0 engine gate (`CheckEngine`, `ProgressLooksLikeBuildKit`); and `Build`, the actual invocation (`Process`/`ProcessHandle`, live stdout/stderr streaming, exact exit-code propagation). `record.NewRun` replaced the nanosecond counter with a monotonic ULID. `cli.buildCmd` wires all of it together with `record.New`.
 
 ### `invoke.Build` is a transparent wrapper, and that constrains its shape
 
@@ -191,21 +298,35 @@ Three things follow directly from "dcd invokes the build, so it must not get in 
 
 **The stderr tee must always drain to EOF, not just on the happy path.** `Build` pipes stderr through `io.MultiWriter` to both the caller's writer and `ParseProgress`; if the parser returns early (an oversized single line trips its scanner's `ErrTooLong` before reaching the stream's actual end, say), nothing else was reading the pipe, and the still-writing child process blocks on it forever — the whole invocation hangs with no error, which is worse than any wrong diagnosis. `Build`'s goroutine unconditionally runs `io.Copy(io.Discard, pr)` after the parse attempt regardless of outcome, so this can't happen. Caught by an actual timeout during development, not by inspection — worth remembering as a general shape: any early return from the reader side of a live-process pipe needs an unconditional drain after it, or the process on the other end can hang. It is also invisible reviewing either half alone: the parser returning early is correct in isolation, the pipe needing a drain is correct in isolation, and the bug lives only in the seam between two correct components.
 
-M4 is complete: the five Tier 4 static rules, self-registered in `internal/rules`, plus the shared ecosystem detector (`Detect`) and workspace detector (`buildctx` writes `ContextSummary.Workspace`/`WorkspaceHint`). Not yet wired into `cmd/dcd` — that lands with M6's renderer, since there is no report package yet to print a `[]model.Finding` to a terminal.
+M4 is complete: the five Tier 4 static rules, self-registered in `internal/rules`, plus the shared ecosystem detector (`Detect`) and workspace detector (`buildctx` writes `ContextSummary.Workspace`/`WorkspaceHint`).
 
-M5 is in progress. Landed so far: build-outcome fields on the snapshot (`ExitCode`/`Degraded`/`DegradedReason`) with baseline selection and `Prune` honouring them, and `internal/diff`'s `findRoots` — the multi-root Tier 2 walk. Still to come in M5: Tier 0's cache-possible checks, Tier 1 base-move detection, Tier 3 unexplained-miss, and assembling a `rootSet` into `[]model.Finding` and a `model.Report`.
+**M5 is complete.** `diff.Diagnose(Input) model.Report` is the whole engine: the `tiers` registry walked in index order, Tier 0's cache-possible gate, Tier 1's ref-grouped base-move detection, Tier 2's `findRoots` turned into findings with evidence, Tier 3's two unexplained populations, the verdict resolution, the step table, and the Tier 4 gate reading the real verdict. `cli` now populates the `snapshot.Env` fields Tier 0 depends on (cache refs from both dcd's own flags and the `--` passthrough, buildx version, driver, CI).
 
-When that assembly lands, two decisions are already made and should not be relitigated: `model.Verdict.RootCause` **stays singular** (`*string`) — it is a pointer into `findings[]`, not the answer, and multi-root detail is already fully carried by `findings[]` plus per-step `model.Step.Cause`, so widening it to an array would break the shipped `--json` schema for information already in the payload. Multiplicity goes in the free-text `Summary` ("Cache broke in 2 independent places: ..."). The representative is chosen by a documented tie-break so goldens stay stable: lowest `Tier`, then highest `Impact.WastedMS`, then earliest (stage index, step index), then lexicographic finding ID.
+**M6 is complete.** `internal/report` renders terminal, `--json`, and GitHub Actions annotations/summary from one `model.Report`, none of them computing anything the diff engine didn't already. `diff.Diagnose` is still **not called from `cmd/dcd`** — that wiring, plus `--json`/`--verbose`/`--show-advice` flags on `dcd build`, is next. The `Input` it needs: `Base` from `store.Latest`, `Current` from `record.New`, `DockerfilePath`, `ToolVersion`, and `Advice` built from the already-parsed Dockerfile plus `buildctx`'s `ContextSummary`.
+
+### Path resolution audit, part two: renderers get no filesystem access at all, so the class cannot recur there
+
+The `-f` bug's root cause was a boundary that let two components disagree about what a relative path meant. `report`'s import list — `model` and `snapshot` only — makes that whole class structurally impossible for renderers: nothing in the package can call `os.Open` or `filepath.Join` against anything, because nothing it imports gives it a reason to. Enforced by `go list -deps ./internal/report | grep dcd`.
+
+### Every fileset rollup and build-output classification lives in `diff`, not in a renderer
+
+The spec's highest-value layout — `dist/  308 files  ← build output` — needs two things a renderer must not have: a rule for when a directory stands in for its files, and the ecosystem detector's notion of what counts as an artifact. Both are computed once, in `internal/diff/fileset.go`'s `rollUp`/`outputDirFor`, and carried on `model.Evidence` as `Files`/`Changed`/`Total`/`BuildOutputChanged` — fields a renderer reads, never derives. Two passes, in a specific order: build-output directories absorb everything beneath them regardless of how few files changed (the point is the directory shouldn't be in the context at all), then everything else rolls up only past `rollupThreshold`, so a handful of real source edits stay named. Longest-prefix matching (`.next/cache/` over `.next/`) and a `strings.HasPrefix` guard against `dist-old/`/`distribution/` matching `dist/` are both mutation-verified — a naive match would misclassify someone's source directory as disposable right next to a `safe: true` `.dockerignore` fix, which is how a tool deletes work.
+
+### `TestRenderersTrustTheReportRatherThanRecomputing` is the mechanical proof of the whole package's contract
+
+A `model.Report` fed to it is deliberately self-inconsistent: `WastedMS` doesn't match the steps' durations, the declared root cause is the *second* miss rather than the first, and `Verdict.Summary` states counts that contradict the step list. Every renderer must print the stated values verbatim — a renderer that recomputed any of them would produce the internally consistent answer instead, and would then disagree with the sibling renderer that didn't recompute. This is what "renderers format, they do not diagnose" means as an executable check rather than a comment.
+
+### A mutation that "does nothing on this canary" still needs proving, not filing
+
+M6 added `annotatable`'s `Severity == SeverityInfo` exclusion, whose purpose is that an Info-severity finding (currently only `step_model_divergence`, Tier 3) is an observation, not a problem, and must never look like a build failure on the diff. The first mutation removing that check was pointed at `TestCollateralStepsGetNoAnnotation`, whose fixture has no Tier-3 Info finding at all — so the mutant changed nothing on that input and reported `AMBIGUOUS`. Per the harness's own rule, that is not evidence of a coverage gap until the mutant is shown to differ from the original on *some* input. It did — constructing a report with a `step_model_divergence` finding and no root cause produced a new, wrong annotation under the mutant and none under the original — which meant the mutation was real and the *test* was the gap, not the code. `TestInfoSeverityFindingsAreNeverAnnotated` is the correct canary. Same discipline as the `-f` bug: prove the failure mode exists before writing the fix, and prove the fix's test actually exercises it.
+
+Two decisions carried into the assembly, not to be relitigated: `model.Verdict.RootCause` **stays singular** (`*string`) — it is a pointer into `findings[]`, not the answer, and multi-root detail is already fully carried by `findings[]` plus per-step `model.Step.Cause`, so widening it to an array would break the shipped `--json` schema for information already in the payload. Multiplicity goes in the free-text `Summary` ("Cache broke in 2 independent places: ..."). The representative is chosen by a documented tie-break so goldens stay stable: lowest `Tier`, then highest `Impact.WastedMS`, then earliest (stage index, step index), then lexicographic finding ID — implemented in `pass.outranks`, and pinned in both input orderings by `TestTheRepresentativeIsChosenByTheDocumentedTieBreak`.
 
 Also deferred deliberately: **coalescing findings by evidence identity**. Two unrelated stages both running `COPY . .` when one source file changed are two correct independent roots but *one* fix, and that reads as two problems. The fix belongs at the evidence layer (same changed build arg, overlapping changed paths → one finding with multiple locations and a union `impact.steps`), applied *after* root-finding — not in the DAG walk, which cannot see it.
 
 ### `rules.Run` forces `Confidence: Advisory` and `Fix.Safe: false` on every finding, overriding whatever a rule set
 
 The whole `rules` package is Tier 4, and the spec requires Tier 4 to never fail CI. That must not depend on every rule author remembering to set `Confidence` correctly forever — the same reasoning that put build-arg redaction in `record.New` rather than trusting every caller. `dockerignore_gap`'s fix still sets `Safe: true` on itself, documenting the spec's one designated auto-appliable case (append-lines to `.dockerignore` cannot break a build) even though `Run` currently overrides it to `false` regardless — so that intent survives if the blanket override is ever narrowed to something more targeted than "everything, unconditionally."
-
-### `rules.ShouldShow` is the gate, but `FullyCached` is a proxy for a verdict that doesn't exist yet
-
-A build that hit its baseline in full and printed three style suggestions is a lecture nobody asked for. `ShouldShow(ShowInput{HasBaseline, FullyCached, Forced})` always shows on `no_baseline` (nothing else to say on a first run) and always when forced, otherwise only when there was waste to explain. `FullyCached` today can only mean "every observed step reported cached" — the real Tier 0-3 verdict (`model.VerdictFullyCached` vs `unexplained_miss` vs `cache_unavailable`) doesn't exist until M5's diff engine ships. Swap the source the moment it does; don't keep both checks alive.
 
 ### Two false positives a table test caught before they shipped, not after
 

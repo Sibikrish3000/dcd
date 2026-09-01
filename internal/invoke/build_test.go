@@ -327,6 +327,55 @@ func TestBuildArgsPlacesContextLastAndArgsSorted(t *testing.T) {
 	}
 }
 
+// TestDockerfileIsResolvedAgainstTheContextNotTheWorkingDirectory.
+//
+// The docker CLI resolves -f relative to the process's working directory, but
+// dcd's own snapshot resolves the Dockerfile relative to the *context* root
+// (record and buildctx both join it onto the context path). Passing the
+// relative path through untouched makes the two disagree whenever cwd is not
+// the context — which `dcd build /path/to/repo` from anywhere else always is.
+//
+// The failure mode that matters is not the error. If some unrelated Dockerfile
+// happens to exist in the working directory, buildx builds *that* one while dcd
+// snapshots and diagnoses the other: a report describing a file the build never
+// read, with nothing anywhere saying so. Found by running the real binary from
+// outside the context, not by reading the code.
+func TestDockerfileIsResolvedAgainstTheContextNotTheWorkingDirectory(t *testing.T) {
+	cases := []struct {
+		name       string
+		context    string
+		dockerfile string
+		want       string
+	}{
+		{"relative is joined onto the context", "/repo", "Dockerfile", "/repo/Dockerfile"},
+		{"a nested relative path too", "/repo", "docker/Dockerfile", "/repo/docker/Dockerfile"},
+		{"an absolute path is left alone", "/repo", "/elsewhere/Dockerfile", "/elsewhere/Dockerfile"},
+		{"stdin is not a directory to join onto", "-", "Dockerfile", "Dockerfile"},
+		{"a remote context is not a local path", "https://github.com/x/y.git", "Dockerfile", "Dockerfile"},
+		{"no context to resolve against", "", "Dockerfile", "Dockerfile"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := buildArgs(BuildOptions{Context: tc.context, Dockerfile: tc.dockerfile},
+				"rawjson", "/tmp/meta.json")
+			i := indexOf(args, "-f")
+			if i < 0 || i+1 >= len(args) {
+				t.Fatalf("no -f in %v", args)
+			}
+			if got := args[i+1]; got != tc.want {
+				t.Errorf("-f %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// An empty Dockerfile means "let buildx use its own default", which must
+	// stay absent rather than become the context directory itself.
+	args := buildArgs(BuildOptions{Context: "/repo"}, "rawjson", "/tmp/meta.json")
+	if contains(args, "-f") {
+		t.Errorf("-f emitted for an unset Dockerfile: %v", args)
+	}
+}
+
 // --- helpers -------------------------------------------------------------
 
 // recordingProcess wraps fakeProcess and captures the argv Build constructed,

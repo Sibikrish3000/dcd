@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "tool_version": "0.2.0",
+  "build": {
+    "id": "series-evict",
+    "run": "01JQEV0002",
+    "target": "",
+    "platform": "linux/amd64",
+    "duration_ms": 88000,
+    "wasted_ms": 61000,
+    "baseline_run": "01JQEV0001",
+    "baseline_age_s": 777600
+  },
+  "verdict": {
+    "code": "unexplained_miss",
+    "tier": 3,
+    "confidence": "likely",
+    "summary": "3 steps rebuilt with no input change dcd can find. dcd does not reproduce BuildKit's cache key and will not invent a reason; the evidence is below.",
+    "root_cause": null,
+    "roots": 0
+  },
+  "findings": [
+    {
+      "id": "f_01",
+      "rule": "unexplained_miss",
+      "tier": 3,
+      "severity": "warning",
+      "confidence": "likely",
+      "title": "3 steps in stage builder missed with no input change",
+      "detail": "Every input dcd tracks for steps 2, 3 and 4 is byte-identical to the baseline — instruction text, build args in scope, context files, and the stages it reads — yet BuildKit rebuilt them. dcd computes its own chain hash and deliberately does not reproduce BuildKit's cache key, so it will not invent a Dockerfile reason for this.",
+      "location": {
+        "file": "Dockerfile",
+        "line": 2,
+        "end_line": 2,
+        "stage": "builder",
+        "step": 2
+      },
+      "evidence": {
+        "kind": "static",
+        "key": "chain_identical",
+        "before": "9f2a11cc83de",
+        "after": "9f2a11cc83de",
+        "note": "chain hash unchanged at 9f2a11cc83de; observed cached=false with a fully observed baseline"
+      },
+      "impact": {
+        "steps": [
+          2,
+          3,
+          4
+        ],
+        "wasted_ms": 61000
+      },
+      "fix": null
+    }
+  ],
+  "steps": [
+    {
+      "n": 1,
+      "stage": "builder",
+      "instruction": "FROM",
+      "text": "FROM golang:1.23",
+      "line": 1,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 2,
+      "stage": "builder",
+      "instruction": "COPY",
+      "text": "COPY go.mod go.sum ./",
+      "line": 2,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 300
+    },
+    {
+      "n": 3,
+      "stage": "builder",
+      "instruction": "RUN",
+      "text": "RUN go mod download",
+      "line": 3,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 38000
+    },
+    {
+      "n": 4,
+      "stage": "builder",
+      "instruction": "RUN",
+      "text": "RUN go build ./...",
+      "line": 4,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 22700
+    }
+  ],
+  "env": {
+    "buildx_version": "",
+    "driver": "",
+    "cache_from": [
+      {
+        "type": "gha",
+        "raw": "type=gha"
+      }
+    ],
+    "cache_to": null,
+    "bases": []
+  }
+}

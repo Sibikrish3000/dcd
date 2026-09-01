@@ -170,7 +170,16 @@ func buildCmd(proc invoke.Process, runner invoke.Runner) *cobra.Command {
 				return buildErr
 			}
 
-			snap, err := recordFromResult(root, buildID, f, parsedArgs, result, start, pull, noCache)
+			snap, err := recordFromResult(root, buildID, f, parsedArgs, result, start, recordEnv{
+				engine: engine,
+				// Cache flags are recorded from wherever they were typed. They
+				// are repeatable, so unlike --progress they are peeked at rather
+				// than extracted: buildx must still receive them verbatim.
+				cacheFrom: append(cacheFrom, invoke.PeekFlagValues(extra, "cache-from")...),
+				cacheTo:   append(cacheTo, invoke.PeekFlagValues(extra, "cache-to")...),
+				pull:      pull || hasFlag(extra, "pull"),
+				noCache:   noCache || hasFlag(extra, "no-cache"),
+			})
 			if err != nil {
 				// The build produced evidence but dcd could not turn it into a
 				// snapshot (e.g. the Dockerfile changed under it mid-build).
@@ -235,9 +244,49 @@ func IsBuildExit(err error) bool {
 	return errors.As(err, &ec)
 }
 
+// recordEnv is the invocation environment that only `dcd build` knows: what
+// engine answered, what cache flags were passed, and whether this is CI.
+//
+// It exists because Tier 0 reads nothing but snapshot.Env. A snapshot missing
+// these values does not fail — every field's zero value is the benign "unknown"
+// case, which is also what a record written before they were populated decodes
+// to — it simply cannot be diagnosed for the most common CI cause there is.
+type recordEnv struct {
+	engine             invoke.EngineStatus
+	cacheFrom, cacheTo []string
+	pull, noCache      bool
+}
+
+// hasFlag reports a boolean long flag anywhere in a passthrough list. Only
+// bare and =true forms count: `--no-cache=false` is the user turning it off.
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == "--"+name || a == "--"+name+"=true" {
+			return true
+		}
+	}
+	return false
+}
+
+// detectCI names the CI system, which gates Tier 0's "nothing could have been
+// restored" reasoning: a developer's machine has a warm local BuildKit cache
+// with no --cache-from at all, and telling them they are missing one would be
+// wrong. A fresh runner has nothing.
+func detectCI() string {
+	switch {
+	case os.Getenv("GITHUB_ACTIONS") != "":
+		return "github_actions"
+	case os.Getenv("GITLAB_CI") != "":
+		return "gitlab"
+	case os.Getenv("CI") != "":
+		return "other"
+	}
+	return ""
+}
+
 // recordFromResult builds a snapshot from a completed (possibly failed) build,
 // folding in resolved base digests and per-step observations when available.
-func recordFromResult(root, buildID string, f commonFlags, buildArgsMap map[string]string, result *invoke.Result, start time.Time, pull, noCache bool) (*snapshot.Snapshot, error) {
+func recordFromResult(root, buildID string, f commonFlags, buildArgsMap map[string]string, result *invoke.Result, start time.Time, env recordEnv) (*snapshot.Snapshot, error) {
 	src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.dockerfile)))
 	if err != nil {
 		return nil, fmt.Errorf("read Dockerfile: %w", err)
@@ -281,11 +330,16 @@ func recordFromResult(root, buildID string, f commonFlags, buildArgsMap map[stri
 		Degraded:       result.Degraded,
 		DegradedReason: result.DegradedReason,
 		Env: snapshot.Env{
-			Platform:  f.platform,
-			Target:    f.target,
-			BuildArgs: buildArgsMap,
-			Pull:      pull,
-			NoCache:   noCache,
+			BuildxVersion: env.engine.BuildxVersion,
+			Driver:        env.engine.Driver,
+			CacheFrom:     invoke.ParseCacheRefs(env.cacheFrom),
+			CacheTo:       invoke.ParseCacheRefs(env.cacheTo),
+			Platform:      f.platform,
+			Target:        f.target,
+			BuildArgs:     buildArgsMap,
+			Pull:          env.pull,
+			NoCache:       env.noCache,
+			CI:            detectCI(),
 		},
 	})
 	if err != nil {

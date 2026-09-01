@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "tool_version": "0.2.0",
+  "build": {
+    "id": "series-def456",
+    "run": "01JQRUN0002",
+    "target": "",
+    "platform": "linux/amd64",
+    "duration_ms": 61000,
+    "wasted_ms": 44500,
+    "baseline_run": "01JQRUN0001",
+    "baseline_age_s": 1500
+  },
+  "verdict": {
+    "code": "cache_invalidated",
+    "tier": 2,
+    "confidence": "certain",
+    "summary": "Cache broke at step 3 of 5 steps — 2 later steps rebuilt as a result.",
+    "root_cause": "f_01",
+    "roots": 1
+  },
+  "findings": [
+    {
+      "id": "f_01",
+      "rule": "cache_invalidated",
+      "tier": 2,
+      "severity": "error",
+      "confidence": "certain",
+      "title": "step 3's build context changed",
+      "detail": "The files step 3 sends changed, so it rebuilt and so did every step after it in stage 0. 311 of the 313 changed paths are build artifacts that do not belong in the image at all; excluding them would have kept this step cached.",
+      "location": {
+        "file": "Dockerfile",
+        "line": 7,
+        "end_line": 7,
+        "step": 3
+      },
+      "evidence": {
+        "kind": "fileset",
+        "key": "COPY",
+        "files": [
+          {
+            "path": "dist/",
+            "kind": "content",
+            "count": 308,
+            "build_output": true
+          },
+          {
+            "path": ".next/cache/",
+            "kind": "content",
+            "count": 3,
+            "build_output": true
+          },
+          {
+            "path": "README.md",
+            "kind": "content",
+            "before": "8f3a1c9e",
+            "after": "b72e0411"
+          },
+          {
+            "path": "src/api/client.ts",
+            "kind": "content",
+            "before": "11aa22bb",
+            "after": "33cc44dd"
+          }
+        ],
+        "changed": 313,
+        "total": 1847,
+        "build_output_changed": 311
+      },
+      "impact": {
+        "steps": [
+          3,
+          4,
+          5
+        ],
+        "wasted_ms": 44500
+      },
+      "fix": {
+        "kind": "append_lines",
+        "file": ".dockerignore",
+        "lines": [
+          "dist/",
+          ".next/"
+        ],
+        "safe": true
+      }
+    }
+  ],
+  "steps": [
+    {
+      "n": 1,
+      "stage": "",
+      "instruction": "FROM",
+      "text": "FROM node:20",
+      "line": 1,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 2,
+      "stage": "",
+      "instruction": "WORKDIR",
+      "text": "WORKDIR /app",
+      "line": 3,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 3,
+      "stage": "",
+      "instruction": "COPY",
+      "text": "COPY . .",
+      "line": 7,
+      "status": "miss",
+      "cause": "root",
+      "duration_ms": 1200
+    },
+    {
+      "n": 4,
+      "stage": "",
+      "instruction": "RUN",
+      "text": "RUN npm ci",
+      "line": 8,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 39000
+    },
+    {
+      "n": 5,
+      "stage": "",
+      "instruction": "RUN",
+      "text": "RUN npm run build",
+      "line": 9,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 4300
+    }
+  ],
+  "env": {
+    "buildx_version": "",
+    "driver": "",
+    "cache_from": null,
+    "cache_to": null,
+    "bases": []
+  }
+}

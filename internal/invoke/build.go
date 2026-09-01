@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // Build runs `docker buildx build` for real. dcd's whole value proposition
@@ -249,11 +251,34 @@ func Build(p Process, opts BuildOptions) (*Result, error) {
 	return result, nil
 }
 
+// dockerfileArg resolves the Dockerfile path the way dcd's own snapshot does:
+// relative to the build context, not to the process's working directory.
+//
+// The docker CLI resolves -f against the working directory. dcd's record and
+// buildctx both join the Dockerfile onto the context root. Forwarding the
+// relative path untouched makes the two disagree for every invocation whose cwd
+// is not the context — and the dangerous outcome is not the "no such file"
+// error. If an unrelated Dockerfile happens to exist in the working directory,
+// buildx builds that one while dcd snapshots and diagnoses the other, producing
+// a confident report about a file the build never read.
+//
+// Only a local directory context can be joined onto: "-" is stdin and anything
+// with a scheme is a remote context, so both are left for buildx to interpret.
+func dockerfileArg(opts BuildOptions) string {
+	if opts.Dockerfile == "" || filepath.IsAbs(opts.Dockerfile) {
+		return opts.Dockerfile
+	}
+	if opts.Context == "" || opts.Context == "-" || strings.Contains(opts.Context, "://") {
+		return opts.Dockerfile
+	}
+	return filepath.Join(opts.Context, filepath.FromSlash(opts.Dockerfile))
+}
+
 func buildArgs(opts BuildOptions, progressMode, metadataPath string) []string {
 	args := []string{"buildx", "build", "--progress=" + progressMode, "--metadata-file", metadataPath}
 
-	if opts.Dockerfile != "" {
-		args = append(args, "-f", opts.Dockerfile)
+	if df := dockerfileArg(opts); df != "" {
+		args = append(args, "-f", df)
 	}
 	if opts.Target != "" {
 		args = append(args, "--target", opts.Target)
@@ -322,4 +347,32 @@ func ExtractFlag(args []string, flag string) (value string, remaining []string, 
 		}
 	}
 	return value, out, found
+}
+
+// PeekFlagValues collects every value of a repeatable long flag without
+// removing it from the argument list.
+//
+// It exists for the flags dcd must *know about* but must not take over.
+// --cache-from and --cache-to are repeatable, so pulling them out with
+// ExtractFlag would silently drop all but the first, and forwarding them
+// untouched is the whole point of the `--` passthrough. But Tier 0's diagnosis
+// reads nothing except the recorded cache configuration: a user who passes
+// `-- --cache-from type=gha` and nothing to dcd's own flag would otherwise get
+// "no --cache-from in CI" reported against a build that had one. Recording what
+// was actually passed, wherever it was typed, is what keeps that from being a
+// confident false accusation.
+func PeekFlagValues(args []string, flag string) []string {
+	prefix := "--" + flag
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == prefix && i+1 < len(args):
+			out = append(out, args[i+1])
+			i++
+		case strings.HasPrefix(a, prefix+"="):
+			out = append(out, a[len(prefix)+1:])
+		}
+	}
+	return out
 }

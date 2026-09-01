@@ -1,6 +1,10 @@
 package rules
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sibikrish3000/dcd/internal/model"
+)
 
 func TestShouldShow(t *testing.T) {
 	cases := []struct {
@@ -11,37 +15,52 @@ func TestShouldShow(t *testing.T) {
 	}{
 		{
 			name: "first run, no baseline",
-			in:   ShowInput{HasBaseline: false, FullyCached: false},
+			in:   ShowInput{Verdict: model.VerdictNoBaseline},
 			want: true,
 			why:  "static advice is what carries the empty first invocation",
 		},
 		{
-			name: "no baseline even if somehow fully cached",
-			in:   ShowInput{HasBaseline: false, FullyCached: true},
-			want: true,
-			why:  "no_baseline always shows Tier 4, regardless of the cache proxy",
-		},
-		{
-			name: "baseline exists, fully cached, not forced",
-			in:   ShowInput{HasBaseline: true, FullyCached: true},
+			name: "fully cached",
+			in:   ShowInput{Verdict: model.VerdictFullyCached},
 			want: false,
 			why:  "nothing wasted; printing findings here is a lecture nobody asked for",
 		},
 		{
-			name: "baseline exists, cache missed",
-			in:   ShowInput{HasBaseline: true, FullyCached: false},
-			want: true,
-			why:  "there was waste to explain, so Tier 4 has something to add",
-		},
-		{
-			name: "baseline exists, fully cached, but forced",
-			in:   ShowInput{HasBaseline: true, FullyCached: true, Forced: true},
+			name: "fully cached but forced",
+			in:   ShowInput{Verdict: model.VerdictFullyCached, Forced: true},
 			want: true,
 			why:  "an explicit request must win over the fully-cached suppression",
 		},
 		{
-			name: "forced and no baseline",
-			in:   ShowInput{HasBaseline: false, FullyCached: false, Forced: true},
+			name: "cache was invalidated",
+			in:   ShowInput{Verdict: model.VerdictCacheInvalidated},
+			want: true,
+			why:  "there was waste to explain, so Tier 4 has something to add",
+		},
+		{
+			name: "cache was misconfigured",
+			in:   ShowInput{Verdict: model.VerdictCacheMisconfigured},
+			want: true,
+			why:  "a Tier 0 halt still leaves the static advice as useful output",
+		},
+		{
+			name: "cache was unavailable",
+			in:   ShowInput{Verdict: model.VerdictCacheUnavailable},
+			want: true,
+			why:  "nothing could hit, so advice is the only actionable part of the report",
+		},
+		{
+			name: "unexplained miss",
+			in:   ShowInput{Verdict: model.VerdictUnexplainedMiss},
+			want: true,
+			why:  "dcd has no Tier 0-3 answer, so it must not also withhold the Tier 4 ones",
+		},
+		{
+			// The zero value is not a verdict any caller should pass, but it
+			// must not silently suppress output: unset reads as "not proven
+			// fully cached", which errs toward showing.
+			name: "the zero verdict shows rather than hides",
+			in:   ShowInput{},
 			want: true,
 		},
 	}

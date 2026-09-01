@@ -1,0 +1,23 @@
+dcd  runtime  linux/arm64  ·  94.2s (78.1s wasted)
+
+  ✗ Cache broke at step 4 of 9 steps — 5 later steps rebuilt as a result.
+
+  builder
+     1  FROM node:20                          CACHED
+     2  WORKDIR /app                          CACHED
+     3  COPY package*.json ./                 CACHED
+     4  RUN npm ci                            MISS     41.3s   ← root cause
+     5  COPY . .                              miss     400ms
+     6  RUN npm run build                     miss     28.9s
+  runtime
+     7  FROM node:20-alpine                   CACHED
+     8  COPY --from=builder /app/dist ./dist  miss     200ms
+     9  RUN npm ci --omit=dev                 miss      7.3s
+
+  Why step 4 changed
+    instruction text is identical
+    build arg NPM_FLAGS changed:  (unset)  →  --legacy-peer-deps
+
+    An ARG participates in the cache key of every step after it is declared.
+
+  Compared against build 3 hours ago (01JQBASELINE0001)

@@ -1,0 +1,32 @@
+dcd  runtime  linux/amd64  ·  112.7s (98.0s wasted)
+
+  ⚠ --cache-to mode=min (the default, because mode= was omitted) exports only
+    the final layer.
+
+    type=gha
+
+    mode=min exports the final image layer and nothing else, so no intermediate
+    step can ever be restored from this cache — and min is the default, which
+    means omitting mode= entirely has the same effect as asking for it. Until
+    this is mode=max, a step missing says nothing about the Dockerfile.
+
+    Suggested — review before applying:
+      --cache-to type=gha,mode=max
+
+  Everything below this line is advisory only; re-run after fixing the above
+  for a real diagnosis.
+
+  ─────────────────────────────────────────────────────────────────
+  2 static findings
+
+    Dockerfile:12   COPY . . precedes RUN pip install -r requirements.txt
+                    Copy requirements.txt alone first, install, then copy
+                    source.
+                    → COPY requirements.txt ./
+                    → RUN pip install -r requirements.txt
+                    → COPY . .
+
+    Dockerfile:8    apt-get install -y curl (unpinned)
+                    Contents change silently upstream.
+
+  Compared against build 9 days ago (01JQCI0001)

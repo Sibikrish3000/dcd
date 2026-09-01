@@ -1,20 +1,19 @@
 package rules
 
+import "github.com/sibikrish3000/dcd/internal/model"
+
 // ShowInput is what deciding whether to surface Tier 4 findings needs to know.
 //
-// FullyCached is a proxy, not the real verdict: the actual answer — was this
-// build's cache fully hit — belongs to the Tier 0-3 diff engine once it
-// exists (model.VerdictFullyCached), which can tell "hit" apart from "no
-// baseline" and "unexplained miss" with real evidence. Until then, "every
-// observed step reported cached" is the best signal available and a
-// reasonable stand-in: replace this field's source with the real verdict the
-// moment M5 lands, rather than keeping both checks alive.
+// It used to carry HasBaseline and FullyCached — two proxies standing in for a
+// verdict that did not exist yet. Both are gone rather than kept as fallbacks:
+// model.VerdictNoBaseline says what HasBaseline said, and the diff engine's
+// verdict says what FullyCached approximated, with real evidence behind it and
+// the ability to tell "the cache hit" apart from "nothing was observed" and
+// "the cache was misconfigured". Keeping either alongside the verdict would be
+// two sources for one fact, which is how they drift.
 type ShowInput struct {
-	// HasBaseline is whether a prior snapshot existed for this series before
-	// this run.
-	HasBaseline bool
-	// FullyCached is whether every observed step hit the cache.
-	FullyCached bool
+	// Verdict is the Tier 0-3 answer for this build.
+	Verdict model.VerdictCode
 	// Forced is whether the user asked to see Tier 4 regardless, e.g. a
 	// --show-advice flag.
 	Forced bool
@@ -22,19 +21,19 @@ type ShowInput struct {
 
 // ShouldShow decides whether Tier 4 findings belong in this run's output.
 //
-// Three rules, applied in order: always on a first run, because static
-// advice is what carries the empty first invocation and there is nothing
-// else to say; always when the user asked; otherwise only when there was
-// waste to explain. A fully cached build with a baseline printing three style
-// suggestions is a lecture nobody asked for — the tool's entire job on that
-// run was to say "nothing wasted," and burying that under advisory noise is
-// also what blows the annotation budget in CI.
+// A fully cached build printing three style suggestions is a lecture nobody
+// asked for: the tool's entire job on that run was to say "nothing wasted", and
+// burying that under advisory noise is also what blows the annotation budget in
+// CI. Every other verdict earns the advice — including no_baseline, where static
+// analysis is the only thing dcd has to offer on a first run, and
+// cache_unavailable, where it is the only part of the output anyone can act on.
+//
+// The logic is this small because the verdict already carries what three
+// separate fields were approximating. That is the point of replacing them, not
+// an argument that the gate was never needed.
 func ShouldShow(in ShowInput) bool {
-	if !in.HasBaseline {
-		return true
-	}
 	if in.Forced {
 		return true
 	}
-	return !in.FullyCached
+	return in.Verdict != model.VerdictFullyCached
 }

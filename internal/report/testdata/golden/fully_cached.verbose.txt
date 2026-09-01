@@ -1,0 +1,11 @@
+dcd  runtime  linux/arm64  ·  2.1s
+
+  ✓ Nothing changed and nothing rebuilt: every step was restored from cache.
+
+  builder
+     1  FROM node:20          CACHED
+     2  RUN npm ci            CACHED
+  runtime
+     3  FROM node:20-alpine     —   
+
+  Compared against build 2 minutes ago (01JQHIT0001)

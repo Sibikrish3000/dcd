@@ -1,0 +1,1 @@
+::error file=Dockerfile,line=11,title=dcd: build arg NPM_FLAGS changed::Build arg NPM_FLAGS changed, and step 4 is in its scope. The instruction text is identical — it is the expanded value that moved, so this step and everything after it in stage builder rebuilt. (78.1s wasted)

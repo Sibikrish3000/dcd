@@ -1,0 +1,25 @@
+dcd  runtime  linux/arm64  ·  94.2s
+
+  ℹ No baseline for this series yet, so there is nothing to compare against.
+    This build's snapshot becomes the baseline for the next one.
+
+  3 static findings
+
+    Dockerfile:14   COPY . . precedes RUN npm ci
+                    Any source edit will reinstall all dependencies.
+                    → COPY package*.json ./
+                    → RUN npm ci
+                    → COPY . .
+
+    Dockerfile:9    FROM node:20 uses a mutable tag
+                    Currently resolves to sha256:c7e9f4a2. When this tag moves
+                    upstream, every layer in the stage rebuilds. dcd will flag
+                    it.
+
+    context         no .dockerignore — dist/ (308 files) is being sent
+                    Build output in the context invalidates every COPY that
+                    includes it.
+                    → dist/
+                    → node_modules/
+
+  Run again to see what actually changed.

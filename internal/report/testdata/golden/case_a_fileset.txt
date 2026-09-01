@@ -1,0 +1,25 @@
+dcd  linux/amd64  ·  61.0s (44.5s wasted)
+
+  ✗ Cache broke at step 3 of 5 steps — 2 later steps rebuilt as a result.
+
+     1  FROM node:20          CACHED
+     2  WORKDIR /app          CACHED
+     3  COPY . .              MISS      1.2s   ← root cause
+     4  RUN npm ci            miss     39.0s
+     5  RUN npm run build     miss      4.3s
+
+  Why step 3 changed
+    COPY  —  313 of 1,847 files changed
+
+      dist/                        308 files    ← build output
+      .next/cache/                   3 files    ← build output
+      README.md                      1 file   8f3a1c9e → b72e0411
+      src/api/client.ts              1 file   11aa22bb → 33cc44dd
+
+      311 of these are build artifacts that do not belong in the image.
+
+    Fix  append to .dockerignore
+      dist/
+      .next/
+
+  Compared against build 25 minutes ago (01JQRUN0001)

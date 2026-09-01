@@ -60,39 +60,10 @@ func parseCacheRef(v string) (snapshot.CacheRef, bool) {
 	return ref, true
 }
 
-// ExportsIntermediateLayers reports whether a --cache-to entry writes the layers
-// that intermediate steps need in order to hit.
-//
-// This is the most-triggered rule dcd will have in CI, and the one people get
-// backwards: mode=min exports only the final layer, so *no* intermediate step
-// can ever be restored — and min is the default, so omitting mode entirely has
-// the same effect as asking for it. An absent mode therefore reads as min here,
-// not as unknown.
-func ExportsIntermediateLayers(ref snapshot.CacheRef) bool {
-	switch strings.ToLower(ref.Mode) {
-	case "max":
-		return true
-	case "min", "":
-		// `inline` is min-only by construction; naming it separately would
-		// suggest the mode were configurable.
-		return false
-	default:
-		// An unrecognized mode from a newer buildx: assume it does the useful
-		// thing rather than accuse the user of a misconfiguration dcd invented.
-		return true
-	}
-}
-
-// CacheWritesAreRestorable reports whether the cache-to configuration as a whole
-// can produce intermediate hits, and names the entry that cannot when it cannot.
-func CacheWritesAreRestorable(refs []snapshot.CacheRef) (ok bool, offending *snapshot.CacheRef) {
-	if len(refs) == 0 {
-		return true, nil // nothing exported is a different finding, not this one
-	}
-	for i := range refs {
-		if ExportsIntermediateLayers(refs[i]) {
-			return true, nil
-		}
-	}
-	return false, &refs[0]
-}
+// What a parsed cache ref *means* — whether mode=min makes intermediate hits
+// impossible, whether a gha source can have been evicted — is Tier 0
+// diagnosis, and it lives in internal/diff alongside the rest of that tier.
+// This package's job stops at turning flag text into values: invoke knows what
+// dcd passed, diff decides what it implies. Since diff must not import invoke,
+// keeping a copy of the predicate on this side of that line would be two
+// sources for one fact.

@@ -40,10 +40,16 @@ type fakeProcess struct {
 	exitCode     int
 	metadataBody string
 	started      bool
+	// seenArgs is the argv dcd constructed. Path resolution is only visible
+	// here: whether -f points at the context's Dockerfile or at whatever
+	// happens to sit in the working directory is a property of the command
+	// line, not of anything dcd records afterwards.
+	seenArgs []string
 }
 
 func (f *fakeProcess) Start(name string, args []string, stdout, stderr io.Writer) (invoke.ProcessHandle, error) {
 	f.started = true
+	f.seenArgs = append([]string(nil), args...)
 	if path, _, ok := invoke.ExtractFlag(args, "metadata-file"); ok && f.metadataBody != "" {
 		if err := os.WriteFile(path, []byte(f.metadataBody), 0o644); err != nil {
 			return nil, err
@@ -221,9 +227,26 @@ func TestBuildHonoursExplicitProgressPassthrough(t *testing.T) {
 
 // --- helpers -------------------------------------------------------------
 
+// pkgDir is this package's directory, captured before any test changes the
+// working directory.
+//
+// paths_test.go runs from a third directory on purpose, so a testdata path
+// resolved against the *current* directory breaks — which is the -f bug
+// reproduced inside the test suite, and a fair demonstration that the trap
+// works. Package-level initialization runs before any test, and `go test`
+// starts in the package directory, so this is the one place the original is
+// still available.
+var pkgDir = func() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		panic("cli tests: cannot determine the package directory: " + err.Error())
+	}
+	return wd
+}()
+
 func rawjsonSample(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "invoke", "testdata", "single-cached.rawjson"))
+	b, err := os.ReadFile(filepath.Join(pkgDir, "..", "invoke", "testdata", "single-cached.rawjson"))
 	if err != nil {
 		t.Fatalf("read shared rawjson fixture: %v", err)
 	}

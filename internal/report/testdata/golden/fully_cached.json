@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "tool_version": "0.2.0",
+  "build": {
+    "id": "series-hit",
+    "run": "01JQHIT0002",
+    "target": "runtime",
+    "platform": "linux/arm64",
+    "duration_ms": 2100,
+    "wasted_ms": 0,
+    "baseline_run": "01JQHIT0001",
+    "baseline_age_s": 140
+  },
+  "verdict": {
+    "code": "fully_cached",
+    "tier": 0,
+    "confidence": "certain",
+    "summary": "Nothing changed and nothing rebuilt: every step was restored from cache.",
+    "root_cause": null,
+    "roots": 0
+  },
+  "findings": [],
+  "steps": [
+    {
+      "n": 1,
+      "stage": "builder",
+      "instruction": "FROM",
+      "text": "FROM node:20",
+      "line": 1,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 2,
+      "stage": "builder",
+      "instruction": "RUN",
+      "text": "RUN npm ci",
+      "line": 2,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 3,
+      "stage": "runtime",
+      "instruction": "FROM",
+      "text": "FROM node:20-alpine",
+      "line": 4,
+      "status": "skipped",
+      "cause": null,
+      "duration_ms": 0
+    }
+  ],
+  "env": {
+    "buildx_version": "",
+    "driver": "",
+    "cache_from": null,
+    "cache_to": null,
+    "bases": []
+  }
+}

@@ -1,0 +1,174 @@
+{
+  "schema": 1,
+  "tool_version": "0.2.0",
+  "build": {
+    "id": "series-abc123",
+    "run": "01JQBASELINE0002",
+    "target": "runtime",
+    "platform": "linux/arm64",
+    "duration_ms": 94200,
+    "wasted_ms": 78100,
+    "baseline_run": "01JQBASELINE0001",
+    "baseline_age_s": 10800
+  },
+  "verdict": {
+    "code": "cache_invalidated",
+    "tier": 2,
+    "confidence": "certain",
+    "summary": "Cache broke at step 4 of 9 steps — 5 later steps rebuilt as a result.",
+    "root_cause": "f_01",
+    "roots": 1
+  },
+  "findings": [
+    {
+      "id": "f_01",
+      "rule": "cache_invalidated",
+      "tier": 2,
+      "severity": "error",
+      "confidence": "certain",
+      "title": "build arg NPM_FLAGS changed",
+      "detail": "Build arg NPM_FLAGS changed, and step 4 is in its scope. The instruction text is identical — it is the expanded value that moved, so this step and everything after it in stage builder rebuilt.",
+      "location": {
+        "file": "Dockerfile",
+        "line": 11,
+        "end_line": 11,
+        "stage": "builder",
+        "step": 4
+      },
+      "evidence": {
+        "kind": "build_arg",
+        "key": "NPM_FLAGS",
+        "before": "",
+        "after": "--legacy-peer-deps"
+      },
+      "impact": {
+        "steps": [
+          4,
+          5,
+          6,
+          8,
+          9
+        ],
+        "wasted_ms": 78100
+      },
+      "fix": null
+    }
+  ],
+  "steps": [
+    {
+      "n": 1,
+      "stage": "builder",
+      "instruction": "FROM",
+      "text": "FROM node:20",
+      "line": 1,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 2,
+      "stage": "builder",
+      "instruction": "WORKDIR",
+      "text": "WORKDIR /app",
+      "line": 3,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 3,
+      "stage": "builder",
+      "instruction": "COPY",
+      "text": "COPY package*.json ./",
+      "line": 5,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 4,
+      "stage": "builder",
+      "instruction": "RUN",
+      "text": "RUN npm ci",
+      "line": 11,
+      "status": "miss",
+      "cause": "root",
+      "duration_ms": 41300
+    },
+    {
+      "n": 5,
+      "stage": "builder",
+      "instruction": "COPY",
+      "text": "COPY . .",
+      "line": 12,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 400
+    },
+    {
+      "n": 6,
+      "stage": "builder",
+      "instruction": "RUN",
+      "text": "RUN npm run build",
+      "line": 13,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 28900
+    },
+    {
+      "n": 7,
+      "stage": "runtime",
+      "instruction": "FROM",
+      "text": "FROM node:20-alpine",
+      "line": 15,
+      "status": "cached",
+      "cause": null,
+      "duration_ms": 0
+    },
+    {
+      "n": 8,
+      "stage": "runtime",
+      "instruction": "COPY",
+      "text": "COPY --from=builder /app/dist ./dist",
+      "line": 16,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 200
+    },
+    {
+      "n": 9,
+      "stage": "runtime",
+      "instruction": "RUN",
+      "text": "RUN npm ci --omit=dev",
+      "line": 17,
+      "status": "miss",
+      "cause": "collateral",
+      "duration_ms": 7300
+    }
+  ],
+  "env": {
+    "buildx_version": "v0.36.1",
+    "driver": "docker-container",
+    "cache_from": [
+      {
+        "type": "gha",
+        "raw": "type=gha"
+      }
+    ],
+    "cache_to": [
+      {
+        "type": "gha",
+        "mode": "max",
+        "raw": "type=gha,mode=max"
+      }
+    ],
+    "bases": [
+      {
+        "stage": "builder",
+        "ref": "node:20",
+        "digest": "sha256:c7e9f4a2aa11",
+        "digest_changed": false
+      }
+    ]
+  }
+}

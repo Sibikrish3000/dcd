@@ -1,0 +1,21 @@
+dcd  linux/amd64  ·  88.0s (61.0s wasted)
+
+  ? 3 steps rebuilt with no input change dcd can find. dcd does not reproduce
+    BuildKit's cache key and will not invent a reason; the evidence is below.
+
+  builder
+     1  FROM golang:1.23       CACHED
+     2  COPY go.mod go.sum ./  miss     300ms
+     3  RUN go mod download    miss     38.0s
+     4  RUN go build ./...     miss     22.7s
+
+  Step 2
+    chain hash unchanged at 9f2a11cc83de; observed cached=false with a fully observed baseline
+
+    Every input dcd tracks for steps 2, 3 and 4 is byte-identical to the
+    baseline — instruction text, build args in scope, context files, and the
+    stages it reads — yet BuildKit rebuilt them. dcd computes its own chain
+    hash and deliberately does not reproduce BuildKit's cache key, so it will
+    not invent a Dockerfile reason for this.
+
+  Compared against build 9 days ago (01JQEV0001)

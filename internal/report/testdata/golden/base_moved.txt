@@ -1,0 +1,24 @@
+dcd  linux/arm64  ·  71.0s (64.0s wasted)
+
+  ✗ Cache broke at step 1 of 6 steps — 4 later steps rebuilt as a result.
+
+  builder
+     1  FROM node:20                 MISS      6.0s   ← root cause
+     2  WORKDIR /app                 miss     100ms
+     3  COPY package*.json ./        miss     200ms
+     4  RUN npm ci                   miss     41.0s
+     5  RUN npm run build            miss     22.7s
+     6  CMD ["node","dist/main.js"]  CACHED
+
+  Why step 1 changed
+    FROM node:20
+      was  c7e9f4a2…
+      now  91b3de08…
+
+    node:20 was republished upstream: the tag is unchanged but it now resolves
+    to a different image. Stage builder rebuilds from its FROM onward, and
+    nothing in your Dockerfile caused it. This is the expected cost of tracking
+    a mutable tag; pinning by digest trades it against picking up security
+    updates automatically.
+
+  Compared against build 3 days ago (01JQBASE0001)

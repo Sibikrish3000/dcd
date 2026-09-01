@@ -229,38 +229,21 @@ func TestParseCacheRefs(t *testing.T) {
 	}
 }
 
-// TestAbsentModeReadsAsMin is the Tier 0 rule people get backwards, and the one
-// dcd will fire most often in CI.
-func TestAbsentModeReadsAsMin(t *testing.T) {
-	cases := []struct {
-		raw       string
-		exportsAl bool
-	}{
-		{"type=gha,mode=max", true},
-		{"type=gha,mode=min", false},
-		{"type=gha", false}, // min is the default; omitting it is asking for it
-		{"type=inline", false},
-		{"type=gha,mode=future-mode", true}, // never invent a misconfiguration
-	}
-	for _, tc := range cases {
-		ref := ParseCacheRefs([]string{tc.raw})[0]
-		if got := ExportsIntermediateLayers(ref); got != tc.exportsAl {
-			t.Errorf("ExportsIntermediateLayers(%q) = %v, want %v", tc.raw, got, tc.exportsAl)
+// TestModeIsParsedOutOfTheRawValue covers this package's half of the Tier 0
+// cache-mode rule: extracting mode= so the diagnosis has something to read.
+// What an absent mode *means* is asserted in internal/diff, which owns the
+// predicate — see TestAbsentModeReadsAsMin there.
+func TestModeIsParsedOutOfTheRawValue(t *testing.T) {
+	for raw, want := range map[string]string{
+		"type=gha,mode=max":         "max",
+		"type=gha,mode=min":         "min",
+		"type=gha":                  "",
+		"type=registry,ref=x":       "",
+		"type=gha,mode=future-mode": "future-mode",
+	} {
+		if got := ParseCacheRefs([]string{raw})[0].Mode; got != want {
+			t.Errorf("ParseCacheRefs(%q) mode = %q, want %q", raw, got, want)
 		}
-	}
-
-	ok, offending := CacheWritesAreRestorable(ParseCacheRefs([]string{"type=gha"}))
-	if ok || offending == nil {
-		t.Error("a lone mode-less cache-to was reported as restorable")
-	}
-	// Mixed configurations: one usable export is enough.
-	if ok, _ := CacheWritesAreRestorable(ParseCacheRefs([]string{"type=gha", "type=registry,ref=x,mode=max"})); !ok {
-		t.Error("a max export alongside a min one was reported as unrestorable")
-	}
-	// Nothing exported at all is a different finding — "writing nowhere" —
-	// and must not be reported as a mode misconfiguration.
-	if ok, _ := CacheWritesAreRestorable(nil); !ok {
-		t.Error("an absent cache-to was reported as a mode problem")
 	}
 }
 

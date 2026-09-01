@@ -5,6 +5,8 @@ All notable changes to dcd are documented here. The format is based on
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.0](https://github.com/Sibikrish3000/dcd/releases/tag/v0.1.0) - 2026-09-01
+
 ## Unreleased
 
 ### Completed Milestones

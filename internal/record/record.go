@@ -119,10 +119,26 @@ type FilesetResolver func(stage *dockerfile.Stage, ins *dockerfile.Instruction) 
 // the history would make an early change in the producing stage look different
 // downstream even when that stage's final state is identical, and dcd would
 // blame a stage whose output never moved.
+//
+// A third case is not a cross-stage seam at all: `--from=` naming something
+// that is not one of this file's stages is BuildKit's own documented fallback
+// — a reference resolved from a registry, `COPY --from=alpine:latest /etc/ssl
+// ...` being the ordinary example. dcd does not track that image's content (it
+// has no digest-resolution path for it the way FROM does through
+// --metadata-file), so such a step gets no edge and no cross-stage
+// contribution to its chain — the same "neither" case as an instruction that
+// touches nothing. What must not happen is hard-failing the whole record over
+// it: `stageInput` only reports a `--from=` value, and treating every such
+// value as a stage reference regardless of whether one exists made `dcd
+// build` unable to record *anything* for the ordinary, sanctioned Dockerfile
+// pattern above — found running the tool against a real Dockerfile
+// (docker/awesome-compose's nginx-golang-postgres, which copies Docker CLI
+// tooling from `gloursdocker/docker`), not by reading the code.
 func Stages(f *dockerfile.File, bases map[string]string, resolve FilesetResolver) ([]snapshot.Stage, []snapshot.Edge, error) {
 	stages := make([]snapshot.Stage, 0, len(f.Stages))
 	edges := []snapshot.Edge{}
-	finals := map[string]string{} // stage identity -> ChainFinal
+	finals := map[string]string{}  // stage identity -> ChainFinal
+	stageIDs := stageIdentities(f) // every valid stage identity in the file, name and index alike
 
 	for i := range f.Stages {
 		src := &f.Stages[i]
@@ -150,7 +166,7 @@ func Stages(f *dockerfile.File, bases map[string]string, resolve FilesetResolver
 			// What this step reads: another stage, the build context, or
 			// neither. Exactly one of these fills the chain's third slot.
 			depInput := ""
-			if from := stageInput(ins); from != "" {
+			if from := stageInput(ins); from != "" && stageIDs[from] {
 				final, ok := finals[from]
 				if !ok {
 					return nil, nil, fmt.Errorf("record: step %d reads stage %q before it is built", ins.N, from)
@@ -264,6 +280,25 @@ func viaFor(ins *dockerfile.Instruction) string {
 
 func readsContext(ins *dockerfile.Instruction) bool {
 	return ins.Cmd == "COPY" || ins.Cmd == "ADD"
+}
+
+// stageIdentities is every valid stage identity in the whole file — name and
+// index alike, matching identity's own fallback — computed once up front so a
+// `--from=` value can be classified as "one of this file's stages" without
+// depending on how far the main loop has gotten. finals only ever holds
+// already-processed stages, which is exactly right for detecting a genuine
+// forward reference (BuildKit forbids one; that stays a hard error) but wrong
+// for telling a forward reference apart from a value that was never a stage
+// at all — this set is what makes that distinction possible.
+func stageIdentities(f *dockerfile.File) map[string]bool {
+	out := make(map[string]bool, len(f.Stages)*2)
+	for i := range f.Stages {
+		out[identity(&f.Stages[i])] = true
+		if f.Stages[i].Name != "" {
+			out[fmt.Sprint(f.Stages[i].Index)] = true
+		}
+	}
+	return out
 }
 
 func identity(src *dockerfile.Stage) string {

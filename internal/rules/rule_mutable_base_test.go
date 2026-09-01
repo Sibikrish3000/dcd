@@ -65,6 +65,78 @@ func TestMutableBaseTagMentionsAllSharingStages(t *testing.T) {
 	}
 }
 
+// TestMutableBaseTagIgnoresAStageRootedFrom is a regression found by running
+// dcd against a real Dockerfile (docker/awesome-compose's
+// nginx-golang-postgres, whose `dev-envs` stage is `FROM builder`) rather than
+// by reading the code. `FROM builder AS dev-envs` puts a Base entry keyed by
+// "dev-envs" with Ref="builder" — the stage name, not an image — and before
+// this exclusion existed the rule confidently warned that "builder" was a
+// mutable tag that could be "republished upstream", which is meaningless for
+// a stage seam.
+func TestMutableBaseTagIgnoresAStageRootedFrom(t *testing.T) {
+	f := parseForTest(t, "FROM node:20 AS builder\nRUN echo hi\nFROM builder AS dev-envs\n")
+	in := Input{
+		Dockerfile: f,
+		Bases: map[string]BaseInfo{
+			"builder":  {Ref: "node:20", Digest: "sha256:aaaa"},
+			"dev-envs": {Ref: "builder"},
+		},
+	}
+	got := (mutableBaseTag{}).Check(in)
+	if len(got) != 1 {
+		t.Fatalf("Check = %d findings, want exactly 1 (node:20 only): %+v", len(got), got)
+	}
+	if got[0].Evidence.Key != "node:20" {
+		t.Errorf("finding is about %q, want node:20 — the stage seam must not be reported as a mutable tag",
+			got[0].Evidence.Key)
+	}
+}
+
+// TestMutableBaseTagIgnoresScratch is the same class of regression: `scratch`
+// is BuildKit's reserved empty-base pseudo-image, not a registry pull, and
+// nothing about it can ever be "republished upstream".
+func TestMutableBaseTagIgnoresScratch(t *testing.T) {
+	f := parseForTest(t, "FROM node:20 AS builder\nRUN echo hi\nFROM scratch\nCOPY --from=builder /x /x\n")
+	in := Input{
+		Dockerfile: f,
+		Bases: map[string]BaseInfo{
+			"builder": {Ref: "node:20", Digest: "sha256:aaaa"},
+			"1":       {Ref: "scratch"},
+		},
+	}
+	got := (mutableBaseTag{}).Check(in)
+	if len(got) != 1 {
+		t.Fatalf("Check = %d findings, want exactly 1 (node:20 only): %+v", len(got), got)
+	}
+	if got[0].Evidence.Key != "node:20" {
+		t.Errorf("finding is about %q, want node:20 — scratch must not be reported as a mutable tag",
+			got[0].Evidence.Key)
+	}
+}
+
+// TestNoDigestHintCoversBothCauses is a phrasing regression found by running
+// dcd against a real Dockerfile with `dcd build --target`: the final stage's
+// base was never resolved because --target excluded that stage, and the old
+// wording ("Run dcd build, not dcd record, to capture the resolved digest.")
+// confidently told the user to do the exact thing they had just done. The
+// rule cannot tell "this was dcd record" apart from "this stage was outside
+// --target" from Input alone, so the hint must name both rather than assume
+// the first.
+func TestNoDigestHintCoversBothCauses(t *testing.T) {
+	in := Input{Bases: map[string]BaseInfo{"builder": {Ref: "node:20"}}}
+	got := (mutableBaseTag{}).Check(in)
+	if len(got) != 1 {
+		t.Fatalf("Check = %d findings, want 1", len(got))
+	}
+	d := got[0].Detail
+	if strings.Contains(d, "Run dcd build, not dcd record") {
+		t.Errorf("detail still names only the dcd-record cause: %q", d)
+	}
+	if !strings.Contains(d, "--target") {
+		t.Errorf("detail does not mention --target as a second cause: %q", d)
+	}
+}
+
 func TestMutableBaseTagWithoutADigestStillFires(t *testing.T) {
 	// dcd record has no daemon, so no digest is resolved; the rule must still
 	// fire, just without a currently-resolved digest to quote.

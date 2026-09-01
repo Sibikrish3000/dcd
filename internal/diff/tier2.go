@@ -38,11 +38,47 @@ func evalTier2(p *pass) tierResult {
 		switch {
 		case sd.Added:
 			res.Findings = append(res.Findings, p.stageAddedFinding(sd))
-		case sd.Diverged && len(sd.Local) == 0 && len(sd.Upstream) == 0:
+		case sd.Diverged && len(sd.Local) == 0 && len(sd.Upstream) == 0 && len(sd.Contradicted) == 0:
 			res.Findings = append(res.Findings, p.unexplainedDivergenceFinding(sd))
+		}
+		for _, c := range sd.Contradicted {
+			res.Findings = append(res.Findings, p.cacheHitDespiteDivergenceFinding(c))
 		}
 	}
 	return res
+}
+
+// cacheHitDespiteDivergenceFinding is Tier 2's own honesty gate, the mirror
+// image of Tier 3's "chain identical, yet missed" backstop: a step whose
+// tracked inputs changed, per the baseline, that BuildKit nonetheless served
+// from cache in this build.
+//
+// It is Info severity and excluded from isRootRule on purpose — it is never
+// counted toward Verdict.Roots or a cache_invalidated verdict, and
+// Impact.WastedMS is always 0, because nothing was wasted. Reporting this as
+// a bust ("Cache broke at step N") would contradict the very report it sits
+// in: the build's own Build.WastedMS and this step's own CACHED status are
+// both right there, and a reader who checks either one finds the "root
+// cause" line was confidently wrong. The tracked-input change is still real
+// and still worth a sentence — a shared --cache-from, a branch switched back
+// and forth, or a chain input dcd weighs more strictly than BuildKit's actual
+// key are the ordinary explanations — which is why this is reported at all
+// rather than silently dropped.
+func (p *pass) cacheHitDespiteDivergenceFinding(c localCause) model.Finding {
+	title, detail, evidence := p.causeEvidence(c)
+	detail += " BuildKit served this step from cache anyway, so nothing was wasted here: this is " +
+		"informational, not a diagnosis of broken caching."
+	return model.Finding{
+		Rule:       "cache_hit_despite_divergence",
+		Tier:       2,
+		Severity:   model.SeverityInfo,
+		Confidence: model.Likely,
+		Title:      title,
+		Detail:     detail,
+		Location:   p.stepLocation(c.Stage, c.Current),
+		Evidence:   evidence,
+		Impact:     model.Impact{Steps: []int{c.Current.N}, WastedMS: 0},
+	}
 }
 
 // unexplainedDivergenceFinding is the honesty backstop for the one case the
@@ -98,27 +134,38 @@ func (p *pass) curChainFinal(stage string) string {
 // actionable bust, and its counterfactual waste is what it will cost the
 // moment the primary ahead of it is fixed.
 func (p *pass) rootFinding(c localCause) model.Finding {
-	f := model.Finding{
+	title, detail, evidence := p.causeEvidence(c)
+	if !c.Primary {
+		detail += " This is a second, independent break in the same stage: fixing the one above it " +
+			"will not fix this one, and the time attributed here is what it costs once that happens."
+	}
+	return model.Finding{
 		Rule:       "cache_invalidated",
 		Tier:       2,
 		Severity:   model.SeverityError,
 		Confidence: model.Certain,
+		Title:      title,
+		Detail:     detail,
 		Location:   p.stepLocation(c.Stage, c.Current),
+		Evidence:   evidence,
 		Impact:     model.Impact{Steps: c.Steps, WastedMS: c.WastedMS},
 	}
+}
+
+// causeEvidence renders the title, detail and evidence shared by every
+// consumer of a localCause — a real root (rootFinding, Error severity, the
+// counterfactual Impact attributeWaste computed) and a contradicted one
+// (cacheHitDespiteDivergenceFinding, Info severity, no waste) both describe
+// the *same underlying change*; only the verdict drawn from it differs.
+func (p *pass) causeEvidence(c localCause) (string, string, model.Evidence) {
 	switch c.Kind {
 	case causeShape:
-		f.Title, f.Detail, f.Evidence = p.shapeEvidence(c)
+		return p.shapeEvidence(c)
 	case causeFileset:
-		f.Title, f.Detail, f.Evidence = p.filesetEvidence(c)
+		return p.filesetEvidence(c)
 	default:
-		f.Title, f.Detail, f.Evidence = p.normEvidence(c)
+		return p.normEvidence(c)
 	}
-	if !c.Primary {
-		f.Detail += " This is a second, independent break in the same stage: fixing the one above it " +
-			"will not fix this one, and the time attributed here is what it costs once that happens."
-	}
-	return f
 }
 
 // normEvidence explains a step whose normalized instruction text moved.

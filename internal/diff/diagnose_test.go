@@ -1164,6 +1164,114 @@ func TestEnvSectionFoldsInDigestChanged(t *testing.T) {
 	}
 }
 
+// TestACacheHitContradictsAStaticDivergenceRatherThanBecomingAVerdict is the
+// mirror image of Tier 3's "chain identical, yet missed" backstop: a step
+// whose tracked inputs changed, per the baseline comparison, that BuildKit
+// nonetheless served from cache in this build (a shared --cache-from, a
+// branch switched back and forth, or a chain input dcd weighs more strictly
+// than BuildKit's actual key are the ordinary real-world causes).
+//
+// Before this gate existed, Tier 2's local-cause classification was purely
+// static and never consulted the current build's own observation, so it
+// would confidently report "Cache broke at step 3" — cache_invalidated,
+// Severity Error, a named root — on a build whose own Build.WastedMS is
+// honestly 0 and whose own step table says that exact step is CACHED. A
+// reader who checked either number found the headline was wrong on a build
+// that, in reality, hit its cache completely.
+func TestACacheHitContradictsAStaticDivergenceRatherThanBecomingAVerdict(t *testing.T) {
+	base := oneStage(`RUN "npm run build"`, "bf:1")
+	cur := oneStage(`RUN "npm run build --prod"`, "bf:2") // Norm genuinely differs
+	cur.Stages[0].Steps[0] = cached(cur.Stages[0].Steps[0])
+	cur.Stages[0].Steps[1] = cached(cur.Stages[0].Steps[1])
+	cur.Stages[0].Steps[2] = cached(cur.Stages[0].Steps[2]) // yet BuildKit served it from cache
+
+	rep := Diagnose(Input{Base: base, Current: cur})
+
+	if rep.Verdict.Code != model.VerdictFullyCached {
+		t.Errorf("verdict = %q, want fully_cached: nothing was actually wasted", rep.Verdict.Code)
+	}
+	if rep.Verdict.Roots != 0 {
+		t.Errorf("Verdict.Roots = %d, want 0 — a contradicted cause must not count as a root",
+			rep.Verdict.Roots)
+	}
+	if rep.Build.WastedMS != 0 {
+		t.Errorf("Build.WastedMS = %d, want 0", rep.Build.WastedMS)
+	}
+	if got := findingsByRule(rep, "cache_invalidated"); len(got) != 0 {
+		t.Errorf("a contradicted static divergence was still reported as cache_invalidated: %+v", got)
+	}
+
+	found := findingsByRule(rep, "cache_hit_despite_divergence")
+	if len(found) != 1 {
+		t.Fatalf("got %d cache_hit_despite_divergence findings, want 1: %+v", len(found), found)
+	}
+	f := found[0]
+	if f.Severity != model.SeverityInfo {
+		t.Errorf("severity = %q, want info — this must never look like a build failure", f.Severity)
+	}
+	if f.Impact.WastedMS != 0 {
+		t.Errorf("Impact.WastedMS = %d, want 0: nothing was wasted", f.Impact.WastedMS)
+	}
+	if !strings.Contains(f.Detail, "cache anyway") && !strings.Contains(f.Detail, "cache regardless") &&
+		!strings.Contains(f.Detail, "served this step from cache") {
+		t.Errorf("detail does not explain the cache hit: %q", f.Detail)
+	}
+
+	// The step table must agree: CACHED, no cause, exactly what a renderer
+	// would need to *not* recompute the same wrong verdict on its own.
+	step3 := rep.Steps[2]
+	if step3.Status != model.StatusCached {
+		t.Errorf("step 3 status = %q, want cached", step3.Status)
+	}
+	if step3.Cause != nil {
+		t.Errorf("step 3 cause = %v, want nil: it was not treated as a root", *step3.Cause)
+	}
+}
+
+// TestAGenuineMissIsUnaffectedByTheContradictionGate makes sure the new gate
+// is narrow: a step that really did miss must still report as a normal root,
+// exactly as before.
+func TestAGenuineMissIsUnaffectedByTheContradictionGate(t *testing.T) {
+	base := oneStage(`RUN "npm run build"`, "bf:1")
+	cur := oneStage(`RUN "npm run build --prod"`, "bf:2")
+	cur.Stages[0].Steps[0] = cached(cur.Stages[0].Steps[0])
+	cur.Stages[0].Steps[1] = cached(cur.Stages[0].Steps[1])
+	cur.Stages[0].Steps[2] = observed(cur.Stages[0].Steps[2], 9000) // a real miss
+
+	rep := Diagnose(Input{Base: base, Current: cur})
+
+	if rep.Verdict.Code != model.VerdictCacheInvalidated {
+		t.Errorf("verdict = %q, want cache_invalidated", rep.Verdict.Code)
+	}
+	if got := findingsByRule(rep, "cache_hit_despite_divergence"); len(got) != 0 {
+		t.Errorf("a genuine miss was routed through the contradiction gate: %+v", got)
+	}
+	if got := findingsByRule(rep, "cache_invalidated"); len(got) != 1 {
+		t.Fatalf("got %d cache_invalidated findings, want 1", len(got))
+	}
+}
+
+// TestADegradedRecordHasNothingToContradictTheStaticModelWith: with no
+// per-step observation at all, the gate must not fire — there is no evidence
+// to contradict the static divergence with, so the ordinary cache_invalidated
+// verdict (at Likely confidence, per the degraded-run rule) still stands.
+func TestADegradedRecordHasNothingToContradictTheStaticModelWith(t *testing.T) {
+	base := oneStage(`RUN "npm run build"`, "bf:1")
+	cur := oneStage(`RUN "npm run build --prod"`, "bf:2")
+	cur.Degraded, cur.DegradedReason = true, "--progress=plain"
+	// Steps are left with the zero Observation value: nothing was observed.
+
+	rep := Diagnose(Input{Base: base, Current: cur})
+
+	if rep.Verdict.Code != model.VerdictCacheInvalidated {
+		t.Errorf("verdict = %q, want cache_invalidated: a degraded record has nothing to contradict "+
+			"the static model with", rep.Verdict.Code)
+	}
+	if got := findingsByRule(rep, "cache_hit_despite_divergence"); len(got) != 0 {
+		t.Errorf("the contradiction gate fired with no observation to contradict anything: %+v", got)
+	}
+}
+
 // TestNilCurrentIsSafe: Diagnose is called from a path where a snapshot may
 // have failed to assemble.
 func TestNilCurrentIsSafe(t *testing.T) {

@@ -225,6 +225,155 @@ func TestBuildHonoursExplicitProgressPassthrough(t *testing.T) {
 	}
 }
 
+// dcd build --fail-on-waste is M7: a CI gate over Build.WastedMS, with one
+// mandatory safeguard — no_baseline and cache_unavailable must never fail it,
+// or the first push to every new branch fails CI. interleavedEnvDockerfile
+// (real captured genuine misses with real durations, in
+// internal/invoke/testdata/interleaved-env.rawjson) is what supplies real,
+// nonzero waste for these tests without needing a fourth fixture.
+const interleavedEnvDockerfile = "FROM alpine:3.20\nENV FOO=bar\nRUN echo hi > /tmp/x\nCOPY Dockerfile /tmp/df\nRUN echo two > /tmp/y\n"
+
+func interleavedEnvSample(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(pkgDir, "..", "invoke", "testdata", "interleaved-env.rawjson"))
+	if err != nil {
+		t.Fatalf("read shared rawjson fixture: %v", err)
+	}
+	return string(b)
+}
+
+// TestFailOnWasteSkipsOnNoBaseline is the mandatory safeguard, tested
+// directly: a first build has real, nonzero waste (every step in this
+// fixture genuinely missed) and no baseline to have judged it against. The
+// gate must not fire regardless of the threshold, or every first push to a
+// new branch fails CI before the tool has recorded anything to compare
+// against.
+func TestFailOnWasteSkipsOnNoBaseline(t *testing.T) {
+	ctx := filepath.Join(t.TempDir(), "repo")
+	write(t, ctx, "Dockerfile", interleavedEnvDockerfile)
+	store := t.TempDir()
+	proc := &fakeProcess{stderr: interleavedEnvSample(t), exitCode: 0}
+
+	out, err := runBuildErr(t, proc, fakeEngineRunner{}, store, ctx, "--fail-on-waste", "1ms")
+	if err != nil {
+		t.Fatalf("dcd build --fail-on-waste on a first build failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "skipped") {
+		t.Errorf("output does not disclose that the gate was skipped: %q", out)
+	}
+}
+
+// TestFailOnWasteFailsWhenThresholdExceeded is the gate actually firing.
+// Building the identical Dockerfile twice with the identical (genuine-miss)
+// fixture gives the second build a real baseline whose chain is byte-for-byte
+// the same — Tier 2 finds nothing, so the verdict is unexplained_miss, which
+// is not one of the two exempt codes, and Build.WastedMS is honestly nonzero
+// from the real observed durations. That combination must fail the gate.
+func TestFailOnWasteFailsWhenThresholdExceeded(t *testing.T) {
+	ctx := filepath.Join(t.TempDir(), "repo")
+	write(t, ctx, "Dockerfile", interleavedEnvDockerfile)
+	store := t.TempDir()
+
+	runBuild(t, &fakeProcess{stderr: interleavedEnvSample(t), exitCode: 0}, fakeEngineRunner{}, store, ctx)
+
+	out, err := runBuildErr(t, &fakeProcess{stderr: interleavedEnvSample(t), exitCode: 0},
+		fakeEngineRunner{}, store, ctx, "--fail-on-waste", "1ms")
+	if err == nil {
+		t.Fatalf("dcd build --fail-on-waste 1ms succeeded despite real observed waste:\n%s", out)
+	}
+	if IsBuildExit(err) {
+		t.Error("the waste gate's failure must not be reported as a propagated build exit — the " +
+			"build itself succeeded")
+	}
+	if code := ExitCode(err); code == 0 {
+		t.Errorf("ExitCode = %d, want nonzero", code)
+	}
+	if !strings.Contains(out, "--fail-on-waste") || !strings.Contains(out, "exceeds threshold") {
+		t.Errorf("output does not explain why the gate fired: %q", out)
+	}
+}
+
+// TestGitHubActionsOutputIsEmittedUnderCI: the same "chain identical, missed
+// anyway" pair as TestFailOnWasteFailsWhenThresholdExceeded produces a real
+// Tier 3 finding, and under GITHUB_ACTIONS that finding must reach both of
+// the GitHub-specific channels dcd writes on top of the ordinary report — an
+// inline `::error`/`::warning` workflow command on stdout, and the markdown
+// job summary appended to whatever file GITHUB_STEP_SUMMARY names.
+func TestGitHubActionsOutputIsEmittedUnderCI(t *testing.T) {
+	ctx := filepath.Join(t.TempDir(), "repo")
+	write(t, ctx, "Dockerfile", interleavedEnvDockerfile)
+	store := t.TempDir()
+	summaryPath := filepath.Join(t.TempDir(), "summary.md")
+
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("GITHUB_STEP_SUMMARY", summaryPath)
+
+	runBuild(t, &fakeProcess{stderr: interleavedEnvSample(t), exitCode: 0}, fakeEngineRunner{}, store, ctx)
+	out := runBuild(t, &fakeProcess{stderr: interleavedEnvSample(t), exitCode: 0}, fakeEngineRunner{}, store, ctx)
+
+	if !strings.Contains(out, "::error") && !strings.Contains(out, "::warning") && !strings.Contains(out, "::notice") {
+		t.Errorf("no GitHub Actions annotation was written to stdout:\n%s", out)
+	}
+
+	summary, err := os.ReadFile(summaryPath)
+	if err != nil {
+		t.Fatalf("GITHUB_STEP_SUMMARY was not written: %v", err)
+	}
+	if len(summary) == 0 {
+		t.Error("GITHUB_STEP_SUMMARY was created but left empty")
+	}
+}
+
+// TestGitHubActionsAnnotationsAreSkippedUnderJSON: --json's stdout is a
+// machine-parsed stream, and an interleaved `::error::` workflow command
+// would make it invalid JSON for its one consumer — annotations must not
+// appear there, even though the job summary (a separate file) still should.
+func TestGitHubActionsAnnotationsAreSkippedUnderJSON(t *testing.T) {
+	ctx := filepath.Join(t.TempDir(), "repo")
+	write(t, ctx, "Dockerfile", interleavedEnvDockerfile)
+	store := t.TempDir()
+	summaryPath := filepath.Join(t.TempDir(), "summary.md")
+
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("GITHUB_STEP_SUMMARY", summaryPath)
+
+	runBuild(t, &fakeProcess{stderr: interleavedEnvSample(t), exitCode: 0}, fakeEngineRunner{}, store, ctx)
+	out := runBuild(t, &fakeProcess{stderr: interleavedEnvSample(t), exitCode: 0}, fakeEngineRunner{}, store, ctx, "--json")
+
+	if strings.Contains(out, "::error") || strings.Contains(out, "::warning") || strings.Contains(out, "::notice") {
+		t.Errorf("a workflow-command annotation leaked into --json's machine-parsed stdout:\n%s", out)
+	}
+	jsonStart := strings.Index(out, "{")
+	if jsonStart < 0 {
+		t.Fatalf("no JSON object found in stdout:\n%s", out)
+	}
+	var rep map[string]any
+	if err := json.NewDecoder(strings.NewReader(out[jsonStart:])).Decode(&rep); err != nil {
+		t.Errorf("stdout's report is not valid JSON: %v\n%s", err, out)
+	}
+
+	if info, err := os.Stat(summaryPath); err != nil || info.Size() == 0 {
+		t.Error("GITHUB_STEP_SUMMARY should still be written under --json")
+	}
+}
+
+// TestFailOnWasteInvalidDurationErrorsBeforeBuilding: a malformed duration is
+// a usage error, caught before a real build runs — not a silent no-op
+// discovered only after paying for the build it was meant to gate.
+func TestFailOnWasteInvalidDurationErrorsBeforeBuilding(t *testing.T) {
+	ctx := buildContext(t)
+	store := t.TempDir()
+	proc := &fakeProcess{stderr: rawjsonSample(t), exitCode: 0}
+
+	_, err := runBuildErr(t, proc, fakeEngineRunner{}, store, ctx, "--fail-on-waste", "not-a-duration")
+	if err == nil {
+		t.Fatal("a malformed --fail-on-waste value was accepted")
+	}
+	if proc.started {
+		t.Error("the build ran despite a malformed --fail-on-waste; validation must happen first")
+	}
+}
+
 // --- helpers -------------------------------------------------------------
 
 // pkgDir is this package's directory, captured before any test changes the

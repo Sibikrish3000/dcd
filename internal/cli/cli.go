@@ -14,9 +14,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sibikrish3000/dcd/internal/buildctx"
+	"github.com/sibikrish3000/dcd/internal/diff"
 	"github.com/sibikrish3000/dcd/internal/dockerfile"
 	"github.com/sibikrish3000/dcd/internal/invoke"
+	"github.com/sibikrish3000/dcd/internal/model"
 	"github.com/sibikrish3000/dcd/internal/record"
+	"github.com/sibikrish3000/dcd/internal/report"
+	"github.com/sibikrish3000/dcd/internal/rules"
 	"github.com/sibikrish3000/dcd/internal/snapshot"
 )
 
@@ -81,7 +85,8 @@ func openStore(c *cobra.Command) (*snapshot.Store, error) {
 func buildCmd(proc invoke.Process, runner invoke.Runner) *cobra.Command {
 	var f commonFlags
 	var buildArgs, cacheFrom, cacheTo []string
-	var pull, noCache bool
+	var pull, noCache, jsonOut, verbose, showAdvice bool
+	var failOnWaste string
 
 	c := &cobra.Command{
 		Use:   "build [context] [-- extra buildx flags]",
@@ -112,6 +117,18 @@ func buildCmd(proc invoke.Process, runner invoke.Runner) *cobra.Command {
 				contextArgs, extra = args[:at], args[at:]
 			} else {
 				contextArgs = args
+			}
+
+			// A malformed --fail-on-waste is a usage error, caught before a
+			// real build runs — not a silent no-op discovered only after
+			// paying for the build it was meant to gate.
+			var wasteThreshold time.Duration
+			if failOnWaste != "" {
+				var perr error
+				wasteThreshold, perr = time.ParseDuration(failOnWaste)
+				if perr != nil {
+					return fmt.Errorf("--fail-on-waste: %w", perr)
+				}
 			}
 
 			root, buildID, err := f.series(contextArgs)
@@ -170,7 +187,7 @@ func buildCmd(proc invoke.Process, runner invoke.Runner) *cobra.Command {
 				return buildErr
 			}
 
-			snap, err := recordFromResult(root, buildID, f, parsedArgs, result, start, recordEnv{
+			snap, parsedFile, walked, err := recordFromResult(root, buildID, f, parsedArgs, result, start, recordEnv{
 				engine: engine,
 				// Cache flags are recorded from wherever they were typed. They
 				// are repeatable, so unlike --progress they are peeked at rather
@@ -180,24 +197,62 @@ func buildCmd(proc invoke.Process, runner invoke.Runner) *cobra.Command {
 				pull:      pull || hasFlag(extra, "pull"),
 				noCache:   noCache || hasFlag(extra, "no-cache"),
 			})
+			var wasteExceeded bool
 			if err != nil {
 				// The build produced evidence but dcd could not turn it into a
 				// snapshot (e.g. the Dockerfile changed under it mid-build).
 				// The build's own outcome still governs the exit code.
 				fmt.Fprintln(c.ErrOrStderr(), "dcd: could not record a snapshot:", err)
-			} else if err := store.Write(snap); err != nil {
-				fmt.Fprintln(c.ErrOrStderr(), "dcd: could not write snapshot:", err)
 			} else {
-				fmt.Fprintf(c.OutOrStdout(), "dcd: recorded %s  series %s  %d stages",
-					snap.Run, buildID[:12], len(snap.Stages))
-				if result.Degraded {
-					fmt.Fprintf(c.OutOrStdout(), "  (degraded observation: %s)", result.DegradedReason)
+				// The baseline has to be read before this build's own snapshot
+				// is written, or Latest would hand back the record we are
+				// about to diagnose against itself.
+				base, latestErr := store.Latest(buildID)
+				if latestErr != nil {
+					fmt.Fprintln(c.ErrOrStderr(), "dcd: could not read baseline:", latestErr)
+					base = nil
 				}
-				fmt.Fprintln(c.OutOrStdout())
+
+				if err := store.Write(snap); err != nil {
+					fmt.Fprintln(c.ErrOrStderr(), "dcd: could not write snapshot:", err)
+				} else {
+					fmt.Fprintf(c.OutOrStdout(), "dcd: recorded %s  series %s  %d stages",
+						snap.Run, buildID[:12], len(snap.Stages))
+					if result.Degraded {
+						fmt.Fprintf(c.OutOrStdout(), "  (degraded observation: %s)", result.DegradedReason)
+					}
+					fmt.Fprintln(c.OutOrStdout())
+
+					rep := diff.Diagnose(diff.Input{
+						Base:           base,
+						Current:        snap,
+						DockerfilePath: f.dockerfile,
+						ToolVersion:    Version,
+						Advice: &rules.Input{
+							Dockerfile: parsedFile,
+							Ecosystems: rules.Detect(parsedFile),
+							Context:    walked.Summary(rules.Detect(parsedFile)),
+							Bases:      ruleBases(parsedFile, snap),
+						},
+						ForceAdvice: showAdvice,
+					})
+					if renderErr := renderReport(c, rep, jsonOut, verbose); renderErr != nil {
+						fmt.Fprintln(c.ErrOrStderr(), "dcd: could not render report:", renderErr)
+					}
+					if detectCI() == "github_actions" {
+						emitGitHubActionsOutput(c, rep, jsonOut)
+					}
+					if failOnWaste != "" {
+						wasteExceeded = checkWasteGate(c.ErrOrStderr(), rep, wasteThreshold)
+					}
+				}
 			}
 
 			if buildFailed != nil {
 				return &exitCodeError{code: buildFailed.ExitCode}
+			}
+			if wasteExceeded {
+				return &wasteGateError{}
 			}
 			return nil
 		},
@@ -208,11 +263,39 @@ func buildCmd(proc invoke.Process, runner invoke.Runner) *cobra.Command {
 	c.Flags().StringArrayVar(&cacheTo, "cache-to", nil, "cache destination (repeatable)")
 	c.Flags().BoolVar(&pull, "pull", false, "always attempt to pull a newer base image")
 	c.Flags().BoolVar(&noCache, "no-cache", false, "disable the build cache entirely")
+	c.Flags().BoolVar(&jsonOut, "json", false, "print the diagnosis as JSON instead of a terminal report")
+	c.Flags().BoolVarP(&verbose, "verbose", "v", false, "always show the full per-step table")
+	c.Flags().BoolVar(&showAdvice, "show-advice", false, "show Tier 4 static findings even when the cache fully hit")
+	c.Flags().StringVar(&failOnWaste, "fail-on-waste", "", "exit nonzero when wasted time exceeds this duration, e.g. 30s")
 	// --progress and --metadata-file are deliberately not declared as typed
 	// flags here: they arrive only through the `--` passthrough and are pulled
 	// out of it in RunE with invoke.ExtractFlag, so a user's exact invocation
 	// (or its absence) is preserved rather than reinterpreted.
 	return c
+}
+
+// checkWasteGate is M7's --fail-on-waste, with the safeguard the spec calls
+// mandatory: a verdict of no_baseline or cache_unavailable downgrades to a
+// warning and never fails the gate, regardless of the threshold. Without it,
+// --fail-on-waste would fail every first push to a new branch (no_baseline is
+// the ordinary state of a first build) and every run where caching was never
+// possible for a reason the build itself controls (mode=min, no --cache-from
+// in CI) — exactly the two verdicts a waste number cannot honestly be judged
+// against, since neither one means "the cache broke", and failing on them is
+// how a tool this new gets removed from CI within a week.
+func checkWasteGate(stderr io.Writer, rep model.Report, threshold time.Duration) bool {
+	switch rep.Verdict.Code {
+	case model.VerdictNoBaseline, model.VerdictCacheUnavailable:
+		fmt.Fprintf(stderr, "dcd: --fail-on-waste skipped (%s): nothing to hold a waste threshold to\n",
+			rep.Verdict.Code)
+		return false
+	}
+	wasted := time.Duration(rep.Build.WastedMS) * time.Millisecond
+	if wasted <= threshold {
+		return false
+	}
+	fmt.Fprintf(stderr, "dcd: --fail-on-waste: %s wasted, exceeds threshold %s\n", wasted, threshold)
+	return true
 }
 
 // exitCodeError carries a specific process exit code through cobra's error
@@ -222,8 +305,21 @@ type exitCodeError struct{ code int }
 
 func (e *exitCodeError) Error() string { return fmt.Sprintf("build exited with status %d", e.code) }
 
+// wasteGateError is --fail-on-waste firing: the build itself succeeded, but
+// wasted more than the configured threshold. It is deliberately a distinct
+// type from exitCodeError, not the same type with a different code — a CI
+// script (or IsBuildExit) needs to tell "the build broke" apart from "the
+// build succeeded and the gate caught excess waste", and one error type
+// standing for both facts is exactly the kind of two-sources-for-one-fact
+// drift this project does not allow itself elsewhere.
+type wasteGateError struct{}
+
+func (*wasteGateError) Error() string { return "wasted time exceeded --fail-on-waste threshold" }
+
 // ExitCode extracts the intended process exit code from an error returned by
-// a command, defaulting to 1 for any other error.
+// a command, defaulting to 1 for any other error — which also covers
+// wasteGateError, a plain CI-gate failure with no propagated process code of
+// its own to carry.
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
@@ -236,9 +332,10 @@ func ExitCode(err error) int {
 }
 
 // IsBuildExit reports whether err is a propagated buildx exit code rather than
-// a dcd-side failure. `dcd build` streamed the build's own output already, so
-// a caller printing errors should not print a redundant message for this case
-// — the build already explained itself.
+// a dcd-side failure — which a --fail-on-waste gate failure is, even though
+// the build itself succeeded. `dcd build` streamed the build's own output
+// already, so a caller printing errors should not print a redundant message
+// for this case — the build already explained itself.
 func IsBuildExit(err error) bool {
 	var ec *exitCodeError
 	return errors.As(err, &ec)
@@ -286,18 +383,23 @@ func detectCI() string {
 
 // recordFromResult builds a snapshot from a completed (possibly failed) build,
 // folding in resolved base digests and per-step observations when available.
-func recordFromResult(root, buildID string, f commonFlags, buildArgsMap map[string]string, result *invoke.Result, start time.Time, env recordEnv) (*snapshot.Snapshot, error) {
+//
+// It also returns the parsed Dockerfile and the walked context, both of which
+// the caller needs again to build Tier 4's rules.Input — returning them here
+// is what keeps the build to a single parse and a single walk rather than
+// doing either twice.
+func recordFromResult(root, buildID string, f commonFlags, buildArgsMap map[string]string, result *invoke.Result, start time.Time, env recordEnv) (*snapshot.Snapshot, *dockerfile.File, *buildctx.Context, error) {
 	src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.dockerfile)))
 	if err != nil {
-		return nil, fmt.Errorf("read Dockerfile: %w", err)
+		return nil, nil, nil, fmt.Errorf("read Dockerfile: %w", err)
 	}
 	parsed, err := dockerfile.Parse(src, dockerfile.ParseOptions{Path: f.dockerfile, BuildArgs: buildArgsMap})
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	walked, err := buildctx.Walk(buildctx.Options{Root: root, Dockerfile: f.dockerfile})
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 
 	bases := map[string]snapshot.Base{}
@@ -343,13 +445,104 @@ func recordFromResult(root, buildID string, f commonFlags, buildArgsMap map[stri
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 
 	if result.Vertices != nil {
-		snap.Stages = invoke.Match(snap.Stages, result.Vertices)
+		snap.Stages = invoke.Match(snap.Stages, snap.Edges, result.Vertices)
 	}
-	return snap, nil
+	return snap, parsed, walked, nil
+}
+
+// ruleBases projects the snapshot's resolved bases into the keying rules.Input
+// expects: stage name, or the stage's index as a string when unnamed.
+//
+// snap.Bases is written by record.New's basesOf in the same order it walks
+// f.Stages, so pairing by position — rather than trying to recover identity
+// from snapshot.Base alone — is the same convention diff/tier1.go's
+// basesByStage documents and relies on.
+func ruleBases(parsed *dockerfile.File, snap *snapshot.Snapshot) map[string]rules.BaseInfo {
+	out := make(map[string]rules.BaseInfo, len(snap.Bases))
+	n := len(snap.Bases)
+	if len(parsed.Stages) < n {
+		n = len(parsed.Stages)
+	}
+	for i := 0; i < n; i++ {
+		id := parsed.Stages[i].Name
+		if id == "" {
+			id = fmt.Sprint(parsed.Stages[i].Index)
+		}
+		b := snap.Bases[i]
+		out[id] = rules.BaseInfo{Ref: b.Ref, Digest: b.Digest, Pinned: b.Pinned}
+	}
+	return out
+}
+
+// renderReport writes the diagnosis to the command's stdout, as JSON or as the
+// terminal report depending on what the user asked for. A render error is the
+// caller's to report; it must never override the build's own exit code, which
+// is why this returns an error rather than exiting the process itself.
+func renderReport(c *cobra.Command, rep model.Report, asJSON, verbose bool) error {
+	if asJSON {
+		return report.JSON(c.OutOrStdout(), rep)
+	}
+	return report.Terminal(c.OutOrStdout(), rep, report.Options{
+		Color:   wantColor(c),
+		Verbose: verbose,
+	})
+}
+
+// emitGitHubActionsOutput writes dcd's two GitHub-specific channels, on top of
+// whatever renderReport already printed. They have very different budgets
+// (see internal/report/actions.go) and different destinations, so neither
+// piggybacks on the other: annotations are workflow commands interleaved into
+// stdout, so they are skipped under --json — mixing `::error::` lines into a
+// machine-parsed JSON stream would make the output invalid for its one
+// consumer. The job summary is a separate file GitHub provides via
+// GITHUB_STEP_SUMMARY, so it is written whenever that variable is set,
+// --json or not; a missing variable (e.g. a unit test setting GITHUB_ACTIONS
+// without the full runner environment) is silently skipped rather than
+// treated as an error, since there is nothing dcd's own instructions promise
+// on that path.
+func emitGitHubActionsOutput(c *cobra.Command, rep model.Report, jsonOut bool) {
+	if !jsonOut {
+		if err := report.Annotations(c.OutOrStdout(), rep); err != nil {
+			fmt.Fprintln(c.ErrOrStderr(), "dcd: could not write annotations:", err)
+		}
+	}
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		fmt.Fprintln(c.ErrOrStderr(), "dcd: could not open GITHUB_STEP_SUMMARY:", err)
+		return
+	}
+	defer f.Close()
+	if err := report.Summary(f, rep); err != nil {
+		fmt.Fprintln(c.ErrOrStderr(), "dcd: could not write job summary:", err)
+	}
+}
+
+// wantColor decides whether the terminal report gets ANSI styling.
+//
+// Only true when stdout is genuinely a terminal and hasn't been redirected —
+// NO_COLOR is honored per convention, and a cobra command whose output has
+// been swapped out (every test in this package, and any real invocation whose
+// stdout is a pipe or a file) must never emit escape codes into what it wrote.
+func wantColor(c *cobra.Command) bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	if c.OutOrStdout() != os.Stdout {
+		return false
+	}
+	fi, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
 }
 
 func recordCmd() *cobra.Command {

@@ -99,6 +99,14 @@ type stageDiff struct {
 	// nothing about it changed, it just consumes something that did.
 	Local    []localCause
 	Upstream []upstream
+	// Contradicted holds a static local cause whose own step's real
+	// observation directly falsifies it: the tracked input changed, per the
+	// baseline comparison, and BuildKit served it from cache anyway. That is
+	// not a bust — it is legitimate (a shared --cache-from, a branch switched
+	// back and forth, a chain input dcd tracks more strictly than BuildKit's
+	// actual key) — so it is kept out of Local, where it would otherwise
+	// report "so it rebuilt" on a step the log says did not.
+	Contradicted []localCause
 	// Added marks a stage present in current but absent from the baseline.
 	Added bool
 }
@@ -178,7 +186,7 @@ func findRootsExcluding(base, cur *snapshot.Snapshot, skip map[string]bool) root
 		}
 		w.walk()
 
-		sd.Local, sd.Upstream = w.local, w.ups
+		sd.Local, sd.Upstream, sd.Contradicted = w.local, w.ups, w.contradicted
 		out.Anomalies = append(out.Anomalies, w.anomalies...)
 		out.Stages = append(out.Stages, sd)
 	}
@@ -357,9 +365,10 @@ type stageWalk struct {
 	baseFinals map[string]string
 	curFinals  map[string]string
 
-	local     []localCause
-	ups       []upstream
-	anomalies []string
+	local        []localCause
+	contradicted []localCause
+	ups          []upstream
+	anomalies    []string
 }
 
 // walkControl says whether the classification can continue past this step.
@@ -396,7 +405,7 @@ func (w *stageWalk) classify(idx int) walkControl {
 	// whether or not its producer moved too. Both can be true at once, and
 	// both are real.
 	if baseStep.Norm != curStep.Norm {
-		w.addCause(idx, causeNorm, baseStep, *curStep)
+		w.recordCause(idx, causeNorm, baseStep, *curStep)
 		return continueWalk
 	}
 
@@ -405,9 +414,47 @@ func (w *stageWalk) classify(idx int) walkControl {
 	}
 
 	if filesetMoved(baseStep.Fileset, curStep.Fileset) {
-		w.addCause(idx, causeFileset, baseStep, *curStep)
+		w.recordCause(idx, causeFileset, baseStep, *curStep)
 	}
 	return continueWalk
+}
+
+// recordCause routes a static divergence to Local, unless this build's own
+// observation of the step directly contradicts it — in which case it goes to
+// Contradicted instead. The gate applies to causeNorm and causeFileset, the
+// two "an input actually changed" causes; a causeShape structural break stops
+// the walk before this is ever reached, and asking "was this cached anyway"
+// about a genuinely different instruction is a different, much murkier
+// question this gate does not try to answer.
+//
+// The gate is deliberately narrow: it only fires when a *positive*
+// observation exists (Ran or Deduplicated) and it says cached. A degraded
+// record, or a step BuildKit never ran, has nothing to contradict the static
+// model with, so the cause is trusted exactly as before.
+func (w *stageWalk) recordCause(idx int, kind causeKind, base, cur snapshot.Step) {
+	if cachedDespiteStaticDivergence(cur) {
+		w.contradicted = append(w.contradicted, localCause{
+			Stage: w.id, StageIdx: w.stageIdx, StepIdx: idx,
+			Kind: kind, Base: base, Current: cur,
+		})
+		return
+	}
+	w.addCause(idx, kind, base, cur)
+}
+
+// cachedDespiteStaticDivergence reports a step whose tracked inputs moved,
+// per the baseline comparison, but which BuildKit nonetheless served from
+// cache in this build. Reporting "so it rebuilt" on a step the log says was
+// cached is confidently wrong on the one number a reader can check for
+// themselves in the same report — Build.WastedMS, or the step table two
+// lines below the claim.
+func cachedDespiteStaticDivergence(s snapshot.Step) bool {
+	switch s.Observation {
+	case snapshot.ObservedRan, snapshot.ObservedDeduplicated:
+		return s.ObservedCached
+	default:
+		return false
+	}
 }
 
 // alignedStep returns the baseline step at this position, and whether the two

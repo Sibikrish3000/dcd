@@ -67,6 +67,79 @@ COPY --from=builder /app/dist ./dist
 	}
 }
 
+// TestCopyFromAnExternalImageIsNotAStageDependency is a regression found by
+// running dcd against a real Dockerfile
+// (docker/awesome-compose/nginx-golang-postgres, which does exactly this to
+// pull Docker CLI tooling from `gloursdocker/docker`), not by reading the
+// code.
+//
+// `--from=` is BuildKit's own documented dual-purpose flag: a stage name when
+// one matches, otherwise an image reference pulled from a registry. dcd's
+// stageInput only ever reports the raw value, so treating every non-empty
+// value as a stage identity made this an unconditional hard error — `dcd
+// build` produced no snapshot at all for a real, sanctioned Dockerfile
+// pattern, not merely a wrong diagnosis.
+func TestCopyFromAnExternalImageIsNotAStageDependency(t *testing.T) {
+	f := parse(t, `FROM alpine AS builder
+RUN echo hi > /tmp/x
+
+FROM scratch
+COPY --from=builder /tmp/x /x
+COPY --from=some-org/some-tool / /tools
+`)
+	stages, edges, err := Stages(f, nil, noFilesets)
+	if err != nil {
+		t.Fatalf("Stages: %v, want no error — an external image is not a missing stage", err)
+	}
+
+	// The genuine stage dependency still produces an edge...
+	found := false
+	for _, e := range edges {
+		if e.From == "builder" {
+			found = true
+		}
+		if e.From == "some-org/some-tool" {
+			t.Errorf("an edge was recorded for an external image reference: %+v", e)
+		}
+	}
+	if !found {
+		t.Error("no edge recorded for the genuine COPY --from=builder")
+	}
+
+	// ...while the external-image COPY reads as "neither stage nor context",
+	// same as any instruction with nothing to depend on: no fileset, and no
+	// stage content folded into its chain.
+	last := stages[1].Steps[len(stages[1].Steps)-1]
+	if last.Fileset != nil {
+		t.Errorf("a fileset was resolved for a --from=<external image> COPY: %+v", last.Fileset)
+	}
+	seed := snapshot.ChainSeedBase(f.Stages[1].BaseExpr)
+	fromChain := snapshot.ChainNext(seed, stages[1].Steps[0].Norm, "")
+	copyBuilderChain := snapshot.ChainNext(fromChain, stages[1].Steps[1].Norm, stages[0].ChainFinal)
+	want := snapshot.ChainNext(copyBuilderChain, last.Norm, "")
+	if last.Chain != want {
+		t.Errorf("external-image COPY's chain = %s, want %s (no cross-stage input folded in)", last.Chain, want)
+	}
+}
+
+// TestAForwardStageReferenceStillErrors pins the boundary of the fix above: a
+// name that *is* one of this file's stages, referenced before it is built,
+// must still fail loudly rather than being silently reclassified as an
+// external image. BuildKit itself forbids a forward reference; conflating the
+// two would turn a real Dockerfile ordering bug into a wrong, silent answer.
+func TestAForwardStageReferenceStillErrors(t *testing.T) {
+	f := parse(t, `FROM alpine AS first
+COPY --from=second /x /y
+
+FROM alpine AS second
+RUN echo hi
+`)
+	_, _, err := Stages(f, nil, noFilesets)
+	if err == nil {
+		t.Fatal("a forward reference to a real stage was accepted, want an error")
+	}
+}
+
 // TestUnrelatedChangeInProducingStageDoesNotMoveConsumer is the same property
 // expressed the way a user would hit it, through BuildStages: the builder stage
 // gains steps and changes instructions, but its ChainFinal is what the runtime

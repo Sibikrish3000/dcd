@@ -152,11 +152,11 @@ type Step struct {
 // The distinction that matters: a step BuildKit never ran because dcd's static
 // step model and BuildKit's own DAG disagree (ObservedMissing) must not look
 // identical to a step BuildKit never ran for a well-understood reason
-// (ObservedNotRun, ObservedDeduplicated). Collapsing them into one "skipped"
-// bit hides a real model divergence behind ordinary, harmless cases forever —
-// dcd would silently stop noticing when its own step accounting had drifted
-// from what BuildKit actually does. ObservedMissing is a Tier 3 condition:
-// evidence to dump, never a verdict to invent.
+// (ObservedNotRun, ObservedDeduplicated, ObservedMetadataOnly). Collapsing
+// them into one "skipped" bit hides a real model divergence behind ordinary,
+// harmless cases forever — dcd would silently stop noticing when its own step
+// accounting had drifted from what BuildKit actually does. ObservedMissing is
+// a Tier 3 condition: evidence to dump, never a verdict to invent.
 type Observation string
 
 const (
@@ -168,15 +168,43 @@ const (
 	// Expected and harmless.
 	ObservedNotRun Observation = "not_run"
 	// ObservedDeduplicated means this step's stage clearly ran, but BuildKit
-	// merged this step's vertex with an identical one elsewhere in the build —
-	// the common case being two stages sharing an identical base image, where
-	// only one FROM vertex is ever emitted. Cached and DurationMS are borrowed
-	// from the vertex that stands in for it, because the underlying operation
-	// really did run (or hit) exactly once, for both stages.
+	// merged this step's vertex with an identical one elsewhere in the build.
+	// Two steps sharing a Chain value are, by construction, the same
+	// content-addressed operation over the same inputs, so if BuildKit only
+	// emitted one vertex for that content it folded every other occurrence
+	// into it — the common case is two stages sharing a base image (one FROM
+	// vertex for both), but it is not special to FROM: a plain `WORKDIR /app`
+	// repeated verbatim in a second stage that starts from the same base gets
+	// folded the same way, and any instruction can, in principle. Cached and
+	// DurationMS are borrowed from the vertex that stands in for it, because
+	// the underlying operation really did run (or hit) exactly once.
 	ObservedDeduplicated Observation = "deduplicated"
+	// ObservedMetadataOnly means this instruction is one BuildKit folds
+	// directly into the image config and never gives its own vertex, ever —
+	// not "usually", not "when cached": CMD, ENTRYPOINT, ENV, LABEL, EXPOSE,
+	// USER, VOLUME, STOPSIGNAL, SHELL, ARG, ONBUILD, HEALTHCHECK and the
+	// deprecated MAINTAINER, confirmed against real BuildKit 0.36 output.
+	// Reaching this state is not a divergence: it is the expected, permanent
+	// shape of these instructions, and reporting it as ObservedMissing would
+	// make a Tier-3 "model diverged" finding fire on nearly every Dockerfile
+	// in existence, since almost none omit a CMD or ENTRYPOINT — the same
+	// class of always-on false positive as counting a FROM vertex as waste.
+	ObservedMetadataOnly Observation = "metadata_only"
+	// ObservedInherited means this step is a stage-rooted FROM (`FROM builder
+	// AS runtime`): the producing stage's filesystem state is already
+	// materialized, so there is no fresh operation for BuildKit to run and no
+	// vertex is ever emitted for it — confirmed against real BuildKit 0.36
+	// output, where such a stage's reported step total does not even reserve
+	// a slot for it. Same shape as ObservedMetadataOnly (an expected,
+	// permanent absence, not a divergence), kept as its own value because the
+	// reason is structurally different: a config directive is never executed
+	// at all, while a stage-rooted FROM's content did run, just as part of an
+	// earlier stage.
+	ObservedInherited Observation = "inherited"
 	// ObservedMissing means the stage otherwise produced vertices, this step's
-	// did not, and it is not the shared-base case above. dcd's step model and
-	// BuildKit's DAG have diverged for a reason dcd does not understand.
+	// did not, it is not the dedup case, and it is not a metadata-only
+	// instruction. dcd's step model and BuildKit's DAG have diverged for a
+	// reason dcd does not understand.
 	ObservedMissing Observation = "missing"
 )
 

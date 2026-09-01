@@ -12,7 +12,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # windows-latest is deliberately excluded: dcd's chain hash is a pure
+        # function of content + real Unix mode bits + forward-slash paths —
+        # exactly what BuildKit sends over the wire — and NTFS has neither
+        # (it reports a coarse 0666/0777 approximation of mode, and native
+        # paths are backslash-separated). Testing native Windows execution
+        # would be testing against the wrong filesystem semantics, not a
+        # portability bug. Docker Desktop itself only ever builds through a
+        # Linux VM, which is the environment this model actually describes.
+        os: [ubuntu-latest, macos-latest]
         go-version: ['1.27']
     steps:
       - uses: actions/checkout@v4

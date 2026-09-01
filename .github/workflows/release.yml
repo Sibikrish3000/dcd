@@ -21,14 +21,24 @@ jobs:
         # Cross-compilation, not native execution, is the rule here. Go with
         # CGO_ENABLED=0 emits a genuine binary for any listed target from any
         # runner, so the runner is chosen for where `go test` is *meaningful*
-        # rather than for where the output will run. Windows therefore builds
-        # on ubuntu-latest: test.yml excludes windows-latest because dcd's
-        # chain hash assumes Unix mode bits and forward-slash paths, and a
-        # release job that ran those same tests on NTFS would fail the release
-        # for a reason the test matrix already declared out of scope.
+        # rather than for where the output will run.
         #
-        # darwin/386 is absent because it does not exist — Apple dropped
-        # 32-bit and Go removed the target in 1.15. `go tool dist list` is the
+        # Only darwin/arm64 keeps a macOS runner, and it is the one that earns
+        # it: it gives the release genuine macOS test coverage. darwin/amd64
+        # cross-compiles from Linux instead -- it was the sole job on macos-13,
+        # it was still queued after ten minutes while all six other targets had
+        # finished in under a minute, and GitHub is retiring that image. Its
+        # test run added nothing that darwin/arm64 does not already cover.
+        #
+        # Windows is on Linux for a sharper reason: test.yml excludes
+        # windows-latest because dcd's chain hash assumes Unix mode bits and
+        # forward-slash paths, and a release job running those same tests on
+        # NTFS fails the release for a reason the test matrix already declared
+        # out of scope. That is not hypothetical -- it is exactly how the first
+        # v0.1.0 tag push failed.
+        #
+        # darwin/386 is absent because it does not exist: Apple dropped 32-bit
+        # and Go removed the target in 1.15. `go tool dist list` is the
         # authority before adding any row here.
         include:
           - os: linux
@@ -45,7 +55,7 @@ jobs:
             binary: dcd
           - os: darwin
             arch: amd64
-            runner: macos-13
+            runner: ubuntu-latest
             binary: dcd
           - os: darwin
             arch: arm64
@@ -60,10 +70,10 @@ jobs:
             runner: ubuntu-latest
             binary: dcd.exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
 
@@ -121,14 +131,14 @@ jobs:
 
       - name: Upload Unix artifacts
         if: matrix.os != 'windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
           path: dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
 
       - name: Upload Windows artifacts
         if: matrix.os == 'windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
           path: dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.zip
@@ -140,10 +150,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -174,7 +184,7 @@ jobs:
           cat notes.md
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v3
         with:
           files: release/*
           body_path: notes.md
@@ -195,7 +205,7 @@ jobs:
       # not currently on a branch" -- which the previous `git push || true`
       # swallowed, so this job reported success on every release while doing
       # nothing at all. Verified by reproduction, not by reading.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0

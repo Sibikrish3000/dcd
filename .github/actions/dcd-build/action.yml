@@ -53,7 +53,7 @@ runs:
   using: 'composite'
   steps:
     - name: Set up Go
-      uses: actions/setup-go@v5
+      uses: actions/setup-go@v7
       with:
         go-version-file: ${{ github.action_path }}/../../../go.mod
 
@@ -92,7 +92,7 @@ runs:
     # series' prefix.
     - name: Restore cache-history bundle
       id: dcd_cache
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ steps.dcd_paths.outputs.bundle }}
         key: ${{ steps.dcd_paths.outputs.prefix }}-${{ github.run_id }}
@@ -177,7 +177,7 @@ runs:
 
     - name: Save cache-history bundle
       if: always()
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ${{ steps.dcd_paths.outputs.bundle }}
         key: ${{ steps.dcd_paths.outputs.prefix }}-${{ github.run_id }}

@@ -1,0 +1,190 @@
+name: 'dcd build'
+description: >
+  Runs `dcd build`, restoring the previous run's cache-history bundle first
+  and saving the new one after — so a fresh, ephemeral runner still has a
+  baseline to diff against. Without this restore step dcd is permanently in
+  first-run mode on GitHub-hosted runners, since nothing on the runner
+  survives between jobs on its own.
+author: 'dcd'
+
+inputs:
+  context:
+    description: 'Build context path'
+    default: '.'
+  file:
+    description: 'Dockerfile path, relative to the context'
+    default: 'Dockerfile'
+  target:
+    description: 'Target stage'
+    default: ''
+  platform:
+    description: 'Target platform, e.g. linux/arm64'
+    default: ''
+  build-args:
+    description: 'Build args, one KEY=VALUE per line'
+    default: ''
+  cache-from:
+    description: 'Cache sources for buildx, one per line (e.g. type=gha)'
+    default: ''
+  cache-to:
+    description: 'Cache destinations for buildx, one per line'
+    default: ''
+  fail-on-waste:
+    description: 'Fail the step when wasted time exceeds this duration, e.g. 30s'
+    default: ''
+  verbose:
+    description: 'Always show the full per-step table'
+    default: 'false'
+  show-advice:
+    description: 'Force Tier 4 static advice regardless of verdict'
+    default: 'false'
+  extra-args:
+    description: 'Extra buildx flags, one token per line, forwarded after --'
+    default: ''
+  cache-key-prefix:
+    description: >
+      Prefix for the actions/cache key holding dcd's history bundle. Leave
+      empty to derive one from context/file/target/platform, which is right
+      for the common case of one dcd-build step per job; set it explicitly
+      if a single job calls this action more than once for different series.
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/../../../go.mod
+
+    - name: Build dcd
+      shell: bash
+      run: |
+        set -euo pipefail
+        bin_dir="$RUNNER_TEMP/dcd-bin"
+        mkdir -p "$bin_dir"
+        go build -o "$bin_dir/dcd" "${{ github.action_path }}/../../../cmd/dcd"
+        echo "$bin_dir" >> "$GITHUB_PATH"
+
+    - name: Resolve dcd cache paths
+      id: dcd_paths
+      shell: bash
+      run: |
+        set -euo pipefail
+        prefix="${{ inputs.cache-key-prefix }}"
+        if [ -z "$prefix" ]; then
+          raw="${{ inputs.context }}_${{ inputs.file }}_${{ inputs.target }}_${{ inputs.platform }}"
+          safe=$(printf '%s' "$raw" | tr -c 'A-Za-z0-9_.-' '_')
+          prefix="dcd-$safe"
+        fi
+        mkdir -p "$RUNNER_TEMP/dcd-cache" "$RUNNER_TEMP/dcd-store"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "bundle=$RUNNER_TEMP/dcd-cache/$prefix.json" >> "$GITHUB_OUTPUT"
+        echo "store=$RUNNER_TEMP/dcd-store" >> "$GITHUB_OUTPUT"
+
+    # A history bundle, not the store directory itself: dcd export/import
+    # transport exactly the series this action cares about, and restoring one
+    # small bundle is cheaper and more portable across runner images than
+    # caching a whole state directory. Keyed with the run id so every run
+    # always saves a fresh entry (a plain, reused key would just no-op on
+    # save after the first run and history would never advance);
+    # restore-keys falls back to the most recent previous entry sharing this
+    # series' prefix.
+    - name: Restore cache-history bundle
+      id: dcd_cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.dcd_paths.outputs.bundle }}
+        key: ${{ steps.dcd_paths.outputs.prefix }}-${{ github.run_id }}
+        restore-keys: |
+          ${{ steps.dcd_paths.outputs.prefix }}-
+
+    - name: Import baseline history
+      shell: bash
+      run: |
+        set -euo pipefail
+        bundle="${{ steps.dcd_paths.outputs.bundle }}"
+        if [ -f "$bundle" ]; then
+          dcd --store "${{ steps.dcd_paths.outputs.store }}" import -i "$bundle"
+        else
+          echo "dcd: no cached history for this series yet — first build, or the cache was evicted"
+        fi
+
+    - name: dcd build
+      id: dcd_build
+      shell: bash
+      run: |
+        set -uo pipefail
+        args=(--store "${{ steps.dcd_paths.outputs.store }}" build "${{ inputs.context }}"
+              -f "${{ inputs.file }}")
+        [ -n "${{ inputs.target }}" ] && args+=(--target "${{ inputs.target }}")
+        [ -n "${{ inputs.platform }}" ] && args+=(--platform "${{ inputs.platform }}")
+        [ -n "${{ inputs.fail-on-waste }}" ] && args+=(--fail-on-waste "${{ inputs.fail-on-waste }}")
+        [ "${{ inputs.verbose }}" = "true" ] && args+=(--verbose)
+        [ "${{ inputs.show-advice }}" = "true" ] && args+=(--show-advice)
+
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          args+=(--build-arg "$line")
+        done <<< "${{ inputs.build-args }}"
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          args+=(--cache-from "$line")
+        done <<< "${{ inputs.cache-from }}"
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          args+=(--cache-to "$line")
+        done <<< "${{ inputs.cache-to }}"
+
+        extra=()
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          extra+=("$line")
+        done <<< "${{ inputs.extra-args }}"
+        if [ "${#extra[@]}" -gt 0 ]; then
+          args+=(--)
+          args+=("${extra[@]}")
+        fi
+
+        # Not run with --json: on a real runner GITHUB_ACTIONS is already set,
+        # so dcd's own terminal report also emits inline ::error/::warning
+        # annotations on the root cause and appends the full report to
+        # $GITHUB_STEP_SUMMARY (see internal/cli's emitGitHubActionsOutput) —
+        # the human-facing surface this action exists to deliver. --json would
+        # switch stdout to the machine channel and suppress the annotations,
+        # and dcd has no separate "re-render this json" command, so getting
+        # both would mean invoking the same build twice.
+        dcd "${args[@]}"
+        echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+
+    - name: Export updated history
+      if: always()
+      shell: bash
+      run: |
+        set -uo pipefail
+        args=(--store "${{ steps.dcd_paths.outputs.store }}" export "${{ inputs.context }}"
+              -f "${{ inputs.file }}")
+        [ -n "${{ inputs.target }}" ] && args+=(--target "${{ inputs.target }}")
+        [ -n "${{ inputs.platform }}" ] && args+=(--platform "${{ inputs.platform }}")
+        args+=(-o "${{ steps.dcd_paths.outputs.bundle }}")
+        # Not fatal: a series that never wrote a single snapshot (the engine
+        # check itself failed before dcd build could record anything) has
+        # nothing to export, and that is already reported by the failed build
+        # step above — this step should not also turn red for the same cause.
+        if ! dcd "${args[@]}"; then
+          echo "dcd: nothing to export for this series yet"
+        fi
+
+    - name: Save cache-history bundle
+      if: always()
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.dcd_paths.outputs.bundle }}
+        key: ${{ steps.dcd_paths.outputs.prefix }}-${{ github.run_id }}
+
+    - name: Propagate dcd's exit code
+      if: always() && steps.dcd_build.outputs.exit-code != '0'
+      shell: bash
+      run: |
+        echo "::error::dcd build exited with status ${{ steps.dcd_build.outputs.exit-code }}"
+        exit ${{ steps.dcd_build.outputs.exit-code }}

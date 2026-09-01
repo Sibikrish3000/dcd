@@ -61,7 +61,7 @@ git push origin --tags
 The GitHub Actions Release workflow will:
 
 1. **Run all tests** on the tagged commit
-2. **Build binaries** for all platforms (Linux/Darwin/Windows, amd64/arm64)
+2. **Build binaries** for all 7 targets (Linux amd64/arm64/386, macOS amd64/arm64, Windows amd64/386)
 3. **Create release archives** (tar.gz for Unix, zip for Windows)
 4. **Generate GitHub release** with:
    - Binary downloads
@@ -91,6 +91,13 @@ For each platform combination:
 - Creates archives (tar.gz or zip depending on platform)
 - Uploads to workflow artifacts
 
+**The runner is chosen for where the tests are meaningful, not for where the
+binary will run.** With `CGO_ENABLED=0` Go cross-compiles every target from
+any host, so both Windows binaries are built on `ubuntu-latest`. Building them
+on `windows-latest` would run `go test ./...` against NTFS — the exact
+environment `test.yml` excludes — and fail the release for a reason the test
+matrix already declared out of scope.
+
 ### Release stage
 
 - Downloads all built artifacts
@@ -110,9 +117,14 @@ After the workflow completes:
 3. Verify binaries are present for all platforms:
    - `dcd-vX.Y.Z-linux-amd64.tar.gz`
    - `dcd-vX.Y.Z-linux-arm64.tar.gz`
+   - `dcd-vX.Y.Z-linux-386.tar.gz`
    - `dcd-vX.Y.Z-darwin-amd64.tar.gz`
    - `dcd-vX.Y.Z-darwin-arm64.tar.gz`
    - `dcd-vX.Y.Z-windows-amd64.zip`
+   - `dcd-vX.Y.Z-windows-386.zip`
+
+   There is no `darwin-386`: Apple dropped 32-bit and Go removed the target
+   in 1.15, so its absence is correct rather than a missing job.
 
 4. Download and test a binary:
    ```bash
@@ -179,7 +191,9 @@ Examples:
 ### Continuous Integration
 
 Every push to `main`/`master` triggers:
-- `test.yml`: Tests on Linux, macOS, Windows with Go 1.27
+- `test.yml`: Tests on Linux and macOS with Go 1.27. Windows is excluded
+  deliberately — see the comment in the workflow: dcd's chain hash assumes
+  Unix mode bits and forward-slash paths, which NTFS does not provide.
 
 ### Continuous Delivery
 

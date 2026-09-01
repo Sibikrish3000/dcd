@@ -11,6 +11,18 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
+        # Cross-compilation, not native execution, is the rule here. Go with
+        # CGO_ENABLED=0 emits a genuine binary for any listed target from any
+        # runner, so the runner is chosen for where `go test` is *meaningful*
+        # rather than for where the output will run. Windows therefore builds
+        # on ubuntu-latest: test.yml excludes windows-latest because dcd's
+        # chain hash assumes Unix mode bits and forward-slash paths, and a
+        # release job that ran those same tests on NTFS would fail the release
+        # for a reason the test matrix already declared out of scope.
+        #
+        # darwin/386 is absent because it does not exist — Apple dropped
+        # 32-bit and Go removed the target in 1.15. `go tool dist list` is the
+        # authority before adding any row here.
         include:
           - os: linux
             arch: amd64
@@ -18,6 +30,10 @@ jobs:
             binary: dcd
           - os: linux
             arch: arm64
+            runner: ubuntu-latest
+            binary: dcd
+          - os: linux
+            arch: '386'
             runner: ubuntu-latest
             binary: dcd
           - os: darwin
@@ -30,7 +46,11 @@ jobs:
             binary: dcd
           - os: windows
             arch: amd64
-            runner: windows-latest
+            runner: ubuntu-latest
+            binary: dcd.exe
+          - os: windows
+            arch: '386'
+            runner: ubuntu-latest
             binary: dcd.exe
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +67,7 @@ jobs:
         env:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
         run: go build -ldflags="-s -w -X github.com/sibikrish3000/dcd/internal/cli.Version=${{ github.ref_name }}" -o dist/${{ matrix.binary }} ./cmd/dcd
 
       - name: Create archive (Unix)
@@ -61,11 +82,12 @@ jobs:
       - name: Create archive (Windows)
         if: matrix.os == 'windows'
         run: |
-          mkdir dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
-          copy dist\dcd.exe dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}\
-          copy README.md dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}\
-          copy LICENSE dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}\
-          powershell -Command "Compress-Archive -Path 'dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}' -DestinationPath 'dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.zip'"
+          dir=dcd-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+          mkdir -p "$dir"
+          cp dist/dcd.exe "$dir"/
+          cp README.md LICENSE "$dir"/
+          zip -r "$dir".zip "$dir"
+        shell: bash
 
       - name: Upload Unix artifacts
         if: matrix.os != 'windows'
@@ -140,9 +162,9 @@ jobs:
 
           ### Supported Platforms
 
-          - Linux: amd64, arm64
+          - Linux: amd64 (x64), arm64, 386 (x86, 32-bit)
           - macOS: amd64 (Intel), arm64 (Apple Silicon)
-          - Windows: amd64
+          - Windows: amd64 (x64), 386 (x86, 32-bit)
           EOF
           )
           echo "RELEASE_NOTES<<EOF" >> $GITHUB_ENV

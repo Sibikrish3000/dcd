@@ -56,6 +56,20 @@ and design rationale.
 - Verified end-to-end against `docker/awesome-compose`, `nginx-golang-postgres`,
   and other real-world multi-stage Dockerfiles.
 
+### Fixed
+
+- `invoke.Match` derived BuildKit's per-stage vertex position instead of
+  predicting it from an instruction-name list, fixing misattributed
+  cached/duration data on metadata-only instructions, fused vertices sharing
+  a base, unnamed non-first stages, and stage-rooted `FROM`.
+- `record.Stages` no longer hard-fails a build when `COPY --from=` names an
+  external image rather than a stage (`docker/awesome-compose`'s
+  `nginx-golang-postgres` pattern).
+- Tier 2 no longer reports `cache_invalidated` for a step whose tracked
+  inputs diverged from the baseline but which BuildKit served from cache
+  anyway; it's now an Info-severity `cache_hit_despite_divergence` finding
+  that carries no root and no wasted time.
+
 ### Non-goals
 
 See [HONEST SCOPE](README.md#honest-scope) for a full list. In short:

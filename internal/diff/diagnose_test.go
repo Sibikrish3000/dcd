@@ -611,6 +611,29 @@ func TestShardedTreesRollUpPastTheImmediateParent(t *testing.T) {
 	}
 }
 
+// TestAShardedSubtreeDoesNotSwallowTheEditsBesideIt: files and subdirectories
+// are counted separately, so hand edits next to a churning tree stay named.
+func TestAShardedSubtreeDoesNotSwallowTheEditsBesideIt(t *testing.T) {
+	now := &snapshot.Fileset{SetHash: "s2"}
+	for _, path := range []string{
+		".git/HEAD", ".git/index", ".git/logs/x", ".git/refs/y",
+		".git/objects/aa/1", ".git/objects/bb/2", ".git/objects/cc/3", ".git/objects/dd/4",
+	} {
+		now.Entries = append(now.Entries, snapshot.Entry{Path: path, Hash: "new"})
+	}
+
+	changes, _, _, _ := (&pass{}).filesetChanges(&snapshot.Fileset{SetHash: "s1"}, now)
+
+	var got []string
+	for _, c := range changes {
+		got = append(got, c.Path)
+	}
+	want := ".git/objects/ .git/HEAD .git/index .git/logs/x .git/refs/y"
+	if strings.Join(got, " ") != want {
+		t.Errorf("entries = %v, want %s", got, want)
+	}
+}
+
 // TestBuildOutputIsRolledUpAndCounted is the spec's highest-value layout: the
 // `.dockerignore` variant, where the count and the classification are what make
 // it actionable. Both are model fields, because a renderer cannot classify.

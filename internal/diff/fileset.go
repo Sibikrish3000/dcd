@@ -20,10 +20,10 @@ import (
 // counts as build output.
 
 const (
-	// rollupThreshold is how many changed files under one directory it takes
-	// before the directory is named instead of the files. Three individually
-	// named source edits are more informative than "src/ 3 files"; thirty are
-	// not.
+	// rollupThreshold is how many changed files directly in a directory, or
+	// changed subdirectories of it, it takes before the directory is named
+	// instead. Three individually named source edits are more informative than
+	// "src/ 3 files"; thirty are not.
 	rollupThreshold = 4
 
 	// maxNamedFiles caps the entries one finding carries. A source edit that
@@ -139,33 +139,44 @@ func (p *pass) outputDirFor(path string) string {
 
 func (p *pass) isBuildOutput(path string) bool { return p.outputDirFor(path) != "" }
 
-// rollDir walks down from dir (empty, or ending in "/") and names the highest
-// directory with rollupThreshold or more changed things directly in it, files
-// and subdirectories alike. Counting subdirectories is what catches sharded
-// trees such as .git/objects/<xx>/, where no single parent holds enough files.
+// rollDir rolls up the changes under dir (empty, or ending in "/"). Files and
+// subdirectories are counted separately against rollupThreshold, so a churning
+// subtree never swallows the hand edits beside it:
+//
+//   - that many changed subdirectories stand for the whole subtree, which is
+//     what catches sharded trees such as .git/objects/<xx>/;
+//   - that many changed files directly in dir are named as dir.
+//
 // The context root is never rolled up.
 func rollDir(dir string, changes []model.FileChange) []model.FileChange {
-	children := map[string][]model.FileChange{} // key ends in "/" for a subdirectory
+	var files []model.FileChange
+	subdirs := map[string][]model.FileChange{} // keys end in "/"
 	for _, c := range changes {
 		name := c.Path[len(dir):]
 		if i := strings.IndexByte(name, '/'); i >= 0 {
-			name = name[:i+1]
+			subdirs[name[:i+1]] = append(subdirs[name[:i+1]], c)
+			continue
 		}
-		children[name] = append(children[name], c)
+		files = append(files, c)
 	}
 
-	if dir != "" && len(children) >= rollupThreshold {
-		return []model.FileChange{{Path: dir, Kind: model.ChangeContent, Count: len(changes)}}
-	}
-
-	// Map order does not matter: rollUp sorts the result by a total order.
+	count := 0 // changes that dir's own entry stands for
 	var out []model.FileChange
-	for name, group := range children {
-		if strings.HasSuffix(name, "/") {
+	if dir != "" && len(subdirs) >= rollupThreshold {
+		count = len(changes) - len(files)
+	} else {
+		// Map order does not matter: rollUp sorts the result by a total order.
+		for name, group := range subdirs {
 			out = append(out, rollDir(dir+name, group)...)
-		} else {
-			out = append(out, group...)
 		}
+	}
+	if dir != "" && len(files) >= rollupThreshold {
+		count += len(files)
+	} else {
+		out = append(out, files...)
+	}
+	if count > 0 {
+		out = append(out, model.FileChange{Path: dir, Kind: model.ChangeContent, Count: count})
 	}
 	return out
 }

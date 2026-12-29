@@ -89,37 +89,27 @@ func rawChanges(base, cur *snapshot.Fileset) []model.FileChange {
 // Two passes, in this order on purpose. Build-output directories absorb
 // everything beneath them however deep and regardless of how few files changed,
 // because `dist/` is the answer whether it moved 3 files or 300 — the point is
-// that it should not be in the context at all. Everything else rolls up only at
-// the immediate parent and only past the threshold, so a handful of real source
-// edits stay named: those are the paths someone actually wants to see.
+// that it should not be in the context at all. Everything else goes through
+// rollDir, which leaves a handful of real source edits named: those are the
+// paths someone actually wants to see.
 func (p *pass) rollUp(raw []model.FileChange) []model.FileChange {
 	byOutputDir := map[string]int{}
-	byParent := map[string][]model.FileChange{}
+	var rest []model.FileChange
 
 	for _, c := range raw {
 		if dir := p.outputDirFor(c.Path); dir != "" {
 			byOutputDir[dir]++
 			continue
 		}
-		byParent[parentOf(c.Path)] = append(byParent[parentOf(c.Path)], c)
+		rest = append(rest, c)
 	}
 
-	var out []model.FileChange
+	out := rollDir("", rest)
 	for dir, n := range byOutputDir {
 		out = append(out, model.FileChange{
 			Path: dir, Kind: model.ChangeContent, Count: n, BuildOutput: true,
 		})
 	}
-	for parent, files := range byParent {
-		if parent != "" && len(files) >= rollupThreshold {
-			out = append(out, model.FileChange{
-				Path: parent, Kind: model.ChangeContent, Count: len(files),
-			})
-			continue
-		}
-		out = append(out, files...)
-	}
-
 	// Biggest first, since the count is what makes a finding land, then by
 	// path for a total order that keeps goldens stable.
 	sort.SliceStable(out, func(i, j int) bool {
@@ -149,16 +139,35 @@ func (p *pass) outputDirFor(path string) string {
 
 func (p *pass) isBuildOutput(path string) bool { return p.outputDirFor(path) != "" }
 
-// parentOf is the immediate directory of a slash-separated path, with a
-// trailing slash so it is displayable as a directory. Empty for a root file,
-// which is never rolled up: a changed file at the context root is specific
-// enough to name.
-func parentOf(path string) string {
-	i := strings.LastIndexByte(path, '/')
-	if i <= 0 {
-		return ""
+// rollDir walks down from dir (empty, or ending in "/") and names the highest
+// directory with rollupThreshold or more changed things directly in it, files
+// and subdirectories alike. Counting subdirectories is what catches sharded
+// trees such as .git/objects/<xx>/, where no single parent holds enough files.
+// The context root is never rolled up.
+func rollDir(dir string, changes []model.FileChange) []model.FileChange {
+	children := map[string][]model.FileChange{} // key ends in "/" for a subdirectory
+	for _, c := range changes {
+		name := c.Path[len(dir):]
+		if i := strings.IndexByte(name, '/'); i >= 0 {
+			name = name[:i+1]
+		}
+		children[name] = append(children[name], c)
 	}
-	return path[:i+1]
+
+	if dir != "" && len(children) >= rollupThreshold {
+		return []model.FileChange{{Path: dir, Kind: model.ChangeContent, Count: len(changes)}}
+	}
+
+	// Map order does not matter: rollUp sorts the result by a total order.
+	var out []model.FileChange
+	for name, group := range children {
+		if strings.HasSuffix(name, "/") {
+			out = append(out, rollDir(dir+name, group)...)
+		} else {
+			out = append(out, group...)
+		}
+	}
+	return out
 }
 
 func entryChange(path string, before snapshot.Entry, hadBefore bool, after snapshot.Entry, hadAfter bool) (model.FileChange, bool) {

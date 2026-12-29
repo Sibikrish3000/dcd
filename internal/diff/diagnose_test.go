@@ -586,6 +586,31 @@ func TestManyChangedFilesInOneDirectoryBecomeOneLine(t *testing.T) {
 	}
 }
 
+// TestShardedTreesRollUpPastTheImmediateParent is issue #2: content-addressed
+// trees put a few files in each of many subdirectories, so no single parent
+// says what happened. Covers shards both under and over the threshold.
+func TestShardedTreesRollUpPastTheImmediateParent(t *testing.T) {
+	for _, perShard := range []int{1, 12} {
+		was := &snapshot.Fileset{SetHash: "s1"}
+		now := &snapshot.Fileset{SetHash: "s2"}
+		for shard := 0; shard < 50; shard++ {
+			for i := 0; i < perShard; i++ {
+				now.Entries = append(now.Entries, snapshot.Entry{
+					Path: fmt.Sprintf("web/.cache/objects/%02x/%d", shard, i), Hash: "new"})
+			}
+		}
+		// A lone edit elsewhere must stay named.
+		now.Entries = append(now.Entries, snapshot.Entry{Path: "web/app.ts", Hash: "new"})
+
+		changes, _, _, _ := (&pass{}).filesetChanges(was, now)
+		if len(changes) != 2 || changes[0].Path != "web/.cache/objects/" ||
+			changes[0].Count != 50*perShard || changes[1].Path != "web/app.ts" {
+			t.Errorf("%d per shard: got %+v, want web/.cache/objects/ x%d and web/app.ts",
+				perShard, changes, 50*perShard)
+		}
+	}
+}
+
 // TestBuildOutputIsRolledUpAndCounted is the spec's highest-value layout: the
 // `.dockerignore` variant, where the count and the classification are what make
 // it actionable. Both are model fields, because a renderer cannot classify.

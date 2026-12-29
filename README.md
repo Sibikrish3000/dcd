@@ -190,13 +190,6 @@ miss" with the raw evidence rather than an invented reason.
   opt into with a number you choose; dcd never picks a threshold for you or
   fails a build on its own judgment.
 
-## Known rough edges
-
-- **[#1](https://github.com/Sibikrish3000/dcd/issues/1)** —
-  `dockerignore_gap` doesn't suggest ignoring `.git`, even though a sent
-  `.git` directory is one of the most common causes of `COPY . .` busting
-  every commit.
-
 ## Development
 
 ```bash

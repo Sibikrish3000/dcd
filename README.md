@@ -190,13 +190,6 @@ miss" with the raw evidence rather than an invented reason.
   opt into with a number you choose; dcd never picks a threshold for you or
   fails a build on its own judgment.
 
-## Known rough edges
-
-- **[#2](https://github.com/Sibikrish3000/dcd/issues/2)** — fileset evidence
-  rollup stops at the immediate parent, so deep-sharded trees (like
-  `.git/objects/<xx>/`) print as a wall of individual paths instead of one
-  rolled-up entry.
-
 ## Development
 
 ```bash

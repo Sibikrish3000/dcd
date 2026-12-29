@@ -2,6 +2,7 @@ package rules
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -21,7 +22,8 @@ func (dockerignoreGap) Name() string { return "dockerignore_gap" }
 
 func (dockerignoreGap) Check(in Input) []model.Finding {
 	var out []model.Finding
-	if gaps := sentBuildOutputDirs(in); len(gaps) > 0 {
+	gaps := sentBuildOutputDirs(in)
+	if len(gaps) > 0 {
 		if !in.Context.HasDockerignore {
 			out = append(out, noDockerignoreFinding(in, gaps))
 		} else {
@@ -29,18 +31,19 @@ func (dockerignoreGap) Check(in Input) []model.Finding {
 		}
 	}
 	// VCS metadata is checked independently of any ecosystem.
-	if dirs := sentGitDirs(in); len(dirs) > 0 {
+	if dirs := sentGitDirs(in, gaps); len(dirs) > 0 {
 		out = append(out, gitFinding(in, dirs, !in.Context.HasDockerignore && len(out) == 0))
 	}
 	return out
 }
 
 // sentGitDirs returns every .git directory the walk kept that is still being
-// sent.
-func sentGitDirs(in Input) []string {
+// sent, skipping those under a build-output gap: that fix already covers them.
+func sentGitDirs(in Input, gaps []string) []string {
 	var dirs []string
 	for path, d := range in.Context.Dirs {
-		if lastElement(path) == ".git" && d.SentFiles > 0 {
+		covered := slices.ContainsFunc(gaps, func(g string) bool { return strings.HasPrefix(path, g+"/") })
+		if lastElement(path) == ".git" && d.SentFiles > 0 && !covered {
 			dirs = append(dirs, path)
 		}
 	}
@@ -68,6 +71,12 @@ func gitFinding(in Input, dirs []string, create bool) model.Finding {
 		kind = model.FixCreateFile
 	}
 
+	// The walk drops directories past its depth limit, so the list may be short.
+	note := ""
+	if in.Context.DirsTruncated {
+		note = " Deeper .git directories may not be listed; a `**/.git` line covers them all."
+	}
+
 	return model.Finding{
 		Rule:     "dockerignore_gap",
 		Tier:     4,
@@ -77,10 +86,11 @@ func gitFinding(in Input, dirs []string, create bool) model.Finding {
 			"%s %s sent to the daemon. Git rewrites it on every commit, so a broad COPY such as "+
 				"`COPY . .` misses the cache even when no source changed. If a build step reads git "+
 				"metadata (version stamping), pass the value as a --build-arg instead.",
-			strings.Join(dirs, ", "), plural(len(dirs), "is", "are")),
+			strings.Join(dirs, ", "), plural(len(dirs), "is", "are")) + note,
 		Location: &model.Location{File: in.Context.Dockerfile},
 		Evidence: model.Evidence{Kind: model.EvFileset, Files: files, Changed: total, Total: in.Context.SentFiles},
-		Fix:      &model.Fix{Kind: kind, File: dockerignorePath(in), Lines: lines, Safe: true},
+		// Not safe, unlike build output: a build may COPY or read .git.
+		Fix: &model.Fix{Kind: kind, File: dockerignorePath(in), Lines: lines},
 	}
 }
 

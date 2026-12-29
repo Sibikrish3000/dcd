@@ -2,6 +2,7 @@ package rules
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sibikrish3000/dcd/internal/model"
@@ -46,6 +47,30 @@ func TestDockerignoreGapGitAlongsideBuildOutput(t *testing.T) {
 	}
 	if got[0].Fix.Kind != model.FixCreateFile || got[1].Fix.Kind != model.FixAppendLines {
 		t.Errorf("fix kinds = %s, %s; want create_file then append_lines", got[0].Fix.Kind, got[1].Fix.Kind)
+	}
+}
+
+// A .git under a directory the build-output fix already ignores is not listed
+// again; excluding .git can break a build, so the fix is not safe; and a
+// depth-truncated walk must not present the list as complete.
+func TestDockerignoreGapGitEdges(t *testing.T) {
+	in := Input{
+		Ecosystems: []Ecosystem{byName["node"]},
+		Context: ContextSummary{
+			DirsTruncated: true,
+			Dirs: map[string]DirStat{
+				".git":                  {PresentFiles: 4, SentFiles: 4},
+				"node_modules":          {PresentFiles: 9, SentFiles: 9, BuildOutput: true},
+				"node_modules/pkg/.git": {PresentFiles: 2, SentFiles: 2},
+			},
+		},
+	}
+	f := (dockerignoreGap{}).Check(in)[1]
+	if !slices.Equal(f.Fix.Lines, []string{".git/"}) || f.Fix.Safe {
+		t.Errorf("Fix = %+v, want only .git/ and not safe", f.Fix)
+	}
+	if !strings.Contains(f.Detail, "**/.git") {
+		t.Errorf("Detail = %q, want a note that deeper .git directories may be unlisted", f.Detail)
 	}
 }
 

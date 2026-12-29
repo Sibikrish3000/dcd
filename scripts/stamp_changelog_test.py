@@ -55,6 +55,16 @@ check("link is absolute",
       "(https://github.com/o/r/releases/tag/v0.1.0)" in text, repr(text))
 check("Unreleased survives for the next release", "## Unreleased" in text)
 
+# The notes being released must end up under the new version, not stay under
+# Unreleased, and newer versions must sit above older ones.
+rc, out, err, text = run(
+    {**OK, "VERSION": "v0.2.0"},
+    content="## Unreleased\n\n- new change\n\n## [v0.1.0](x) - 2026-01-01\n\n- old\n")
+marks = [text.find(s) for s in
+         ("## Unreleased", "## [v0.2.0]", "- new change", "## [v0.1.0]", "- old")]
+check("released notes move under the new version",
+      -1 not in marks and marks == sorted(marks), repr(text))
+
 # A tag name is not code. Every one of these is accepted by git
 # check-ref-format, and the predecessor pasted them into a Python source line.
 for bad in ['v9"+1+"', "v9$(id)", "v9`id`", "v1.0", "not-a-tag", "", "v1.2.3.4"]:

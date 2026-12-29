@@ -7,6 +7,8 @@ and this project adheres to
 
 ## Unreleased
 
+## [v0.1.1](https://github.com/Sibikrish3000/dcd/releases/tag/v0.1.1) - 2026-12-29
+
 ### Fixed
 
 - `dockerignore_gap` now flags a `.git/` directory that is sent in the build

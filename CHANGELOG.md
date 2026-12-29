@@ -5,9 +5,18 @@ All notable changes to dcd are documented here. The format is based on
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.1.0](https://github.com/Sibikrish3000/dcd/releases/tag/v0.1.0) - 2026-09-01
-
 ## Unreleased
+
+### Fixed
+
+- `dockerignore_gap` now flags a `.git/` directory that is sent in the build
+  context, with or without a detected ecosystem
+  ([#1](https://github.com/Sibikrish3000/dcd/issues/1)).
+- Fileset evidence rolls up deep-sharded trees such as `.git/objects/<xx>/`
+  into one entry instead of listing each file or shard
+  ([#2](https://github.com/Sibikrish3000/dcd/issues/2)).
+
+## [v0.1.0](https://github.com/Sibikrish3000/dcd/releases/tag/v0.1.0) - 2026-09-01
 
 ### Completed Milestones
 

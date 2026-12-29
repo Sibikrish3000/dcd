@@ -76,9 +76,10 @@ def main():
         # produced: a relative link to a path that does not exist.
         link = f"## {version} - {date}"
 
-    # Stamp above Unreleased so the section keeps accumulating for the next
-    # release, and only the first occurrence is touched.
-    content = content.replace(UNRELEASED, f"{link}\n\n{UNRELEASED}", 1)
+    # Stamp directly below Unreleased: the notes collected there now belong to
+    # this version, Unreleased is left empty for the next one, and newer
+    # versions sit above older ones. Only the first occurrence is touched.
+    content = content.replace(UNRELEASED, f"{UNRELEASED}\n\n{link}", 1)
 
     try:
         with open(path, "w", encoding="utf-8") as f:
